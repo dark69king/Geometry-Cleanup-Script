@@ -10,6 +10,7 @@ from pathlib import Path
 from geometry_cleanup.cfd import UNIT_SCALES, characterize_cfd
 from geometry_cleanup.diagnostics import MeshReport, inspect_mesh
 from geometry_cleanup.io import load_mesh, save_mesh
+from geometry_cleanup.lbm_preview import LBMConfig, save_lbm_preview
 from geometry_cleanup.repair import CleanupConfig, cleanup_mesh
 from geometry_cleanup.tui import run_tui
 
@@ -142,6 +143,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Workspace directory to scan for models/ and data/ (default: current directory).",
     )
 
+    flow_cmd = subparsers.add_parser(
+        "flow-preview",
+        help="Generate a 2D Lattice Boltzmann flow-field preview from the upright view.",
+    )
+    flow_cmd.add_argument("input", help="Path to input 3D mesh (STL, OBJ, PLY, OFF).")
+    flow_cmd.add_argument(
+        "output",
+        nargs="?",
+        default=None,
+        help="Output PNG path (default: <input_stem>_lbm_preview.png).",
+    )
+    flow_cmd.add_argument(
+        "--view",
+        choices=["front", "side"],
+        default="front",
+        help="Upright projection plane: 'front' (Y-Z) or 'side' (X-Z) (default: front).",
+    )
+    flow_cmd.add_argument(
+        "--timesteps",
+        type=int,
+        default=1500,
+        help="Number of LBM timesteps (default: 1500).",
+    )
+    flow_cmd.add_argument("--nx", type=int, default=400, help="Lattice width (default: 400).")
+    flow_cmd.add_argument("--ny", type=int, default=120, help="Lattice height (default: 120).")
+    flow_cmd.add_argument("--live", action="store_true", help="Display matplotlib window.")
+    flow_cmd.add_argument("--json", action="store_true", help="Print preview metadata as JSON.")
+
     return parser
 
 
@@ -222,6 +251,45 @@ def main(argv: Sequence[str] | None = None) -> int:
             print()
             print(_format_report("After Cleanup", result.after))
             print(f"\nSaved repaired mesh to: {saved_path}")
+        return 0
+
+    if args.command == "flow-preview":
+        input_path = Path(args.input)
+        output_png = (
+            Path(args.output)
+            if args.output
+            else input_path.with_name(f"{input_path.stem}_lbm_preview.png")
+        )
+        mesh = load_mesh(input_path)
+        cfg = LBMConfig(
+            nx=args.nx,
+            ny=args.ny,
+            timesteps=args.timesteps,
+            view=args.view,
+            live_plot=args.live,
+        )
+        lbm_res = save_lbm_preview(
+            mesh,
+            output_png,
+            config=cfg,
+            title=f"{input_path.name} — {args.view.title()} Upright LBM ({args.timesteps} steps)",
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "output_image": str(lbm_res.output_image),
+                        "view": lbm_res.view,
+                        "grid": [lbm_res.nx, lbm_res.ny],
+                        "timesteps": lbm_res.timesteps,
+                        "obstacle_cells": int(lbm_res.obstacle_mask.sum()),
+                        "max_speed": float(lbm_res.speed.max()),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(f"Saved 2D LBM flow preview to: {lbm_res.output_image}")
         return 0
 
     return 1

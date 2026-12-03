@@ -16,6 +16,7 @@ from rich.table import Table
 from geometry_cleanup.cfd import UNIT_SCALES, characterize_cfd, detect_unit
 from geometry_cleanup.diagnostics import MeshReport, inspect_mesh
 from geometry_cleanup.io import load_mesh, save_mesh
+from geometry_cleanup.lbm_preview import LBMConfig, save_lbm_preview
 from geometry_cleanup.repair import CleanupConfig, CleanupResult, cleanup_mesh
 
 SUPPORTED_EXTENSIONS = {".stl", ".obj", ".ply", ".off"}
@@ -115,6 +116,7 @@ class GeometryCleanupTUI:
         table.add_row("[4]", "View Saved CFD Metrics Reports (*_cfd_metrics.json)")
         table.add_row("[5]", "Batch Clean All Raw Models in models/")
         table.add_row("[6]", "3D Viewport Preview (PyVista)")
+        table.add_row("[7]", "2D Flow Field Preview (LBM Front Upright View)")
         table.add_row("[0]", "Exit")
         self.console.print(table)
 
@@ -419,12 +421,39 @@ class GeometryCleanupTUI:
         plotter.add_axes()
         plotter.show()
 
+    def flow_preview_2d(self) -> None:
+        """Run a 2D D2Q9 Lattice Boltzmann flow preview on the active model's upright view."""
+        if self.active_mesh is None or self.active_path is None:
+            self.console.print("[yellow]No model loaded. Import a model first.[/yellow]")
+            return
+
+        view = self._ask("Upright view [front / side] (default front): ", "front").lower()
+        if view not in {"front", "side"}:
+            view = "front"
+        raw_steps = self._ask("LBM timesteps (default 1500): ", "1500")
+        timesteps = int(raw_steps) if raw_steps.isdigit() and int(raw_steps) > 0 else 1500
+
+        out_png = self.active_path.with_name(f"{self.active_path.stem}_lbm_preview.png")
+        cfg = LBMConfig(view=view, timesteps=timesteps, live_plot=False)
+        with self.console.status(f"Running 2D LBM ({timesteps} steps, {view} view)..."):
+            res = save_lbm_preview(
+                self.active_mesh,
+                out_png,
+                config=cfg,
+                title=f"{self.active_path.name} — {view.title()} Upright LBM",
+            )
+        self.console.print(
+            f"[green]Saved 2D LBM preview:[/green] {res.output_image} "
+            f"(obstacle cells: {int(res.obstacle_mask.sum()):,}, "
+            f"max speed: {float(res.speed.max()):.4f})"
+        )
+
     def run(self) -> int:
         """Run the interactive terminal loop."""
         while True:
             self._render_header()
             self._render_menu()
-            choice = self._ask("Select action [0-6]: ", "0")
+            choice = self._ask("Select action [0-7]: ", "0")
 
             if choice == "0":
                 self.console.print("[dim]Exiting Geometry Cleanup Studio.[/dim]")
@@ -441,6 +470,8 @@ class GeometryCleanupTUI:
                 self.batch_clean_models()
             elif choice == "6":
                 self.preview_3d()
+            elif choice == "7":
+                self.flow_preview_2d()
             else:
                 self.console.print(f"[red]Unknown option '{choice}'.[/red]")
 

@@ -50,6 +50,7 @@ data/processed/
 data/output/
 models/*_cfd_metrics.json
 models/*_cfd_ready.*
+models/*_lbm_preview.png
 *.stl
 *.obj
 *.ply

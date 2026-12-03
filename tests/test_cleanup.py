@@ -11,11 +11,14 @@ import trimesh
 from geometry_cleanup import (
     CleanupConfig,
     GeometryCleanupTUI,
+    LBMConfig,
     characterize_cfd,
     cleanup_mesh,
     compute_frontal_area,
     detect_unit,
     inspect_mesh,
+    mesh_to_upright_mask,
+    save_lbm_preview,
 )
 from geometry_cleanup.cli import main
 
@@ -166,4 +169,45 @@ def test_tui_import_inspect_repair_and_reports(tmp_path: Path) -> None:
     assert (models_dir / "part_cfd_metrics.json").exists()
     assert tui.active_report is not None
     assert tui.active_report.is_cfd_fea_ready is True
+
+
+def test_lbm_front_upright_flow_preview(tmp_path: Path, capsys) -> None:
+    box = trimesh.creation.box(extents=(0.5, 0.8, 1.2))
+    mask = mesh_to_upright_mask(box, nx=120, ny=60, view="front")
+    assert mask.shape == (60, 120)
+    assert mask.any()
+
+    out_png = tmp_path / "lbm_preview.png"
+    res = save_lbm_preview(
+        box,
+        out_png,
+        config=LBMConfig(nx=120, ny=60, timesteps=60, view="front", live_plot=False),
+    )
+    assert out_png.exists() and out_png.stat().st_size > 0
+    assert np.isfinite(res.speed).all()
+
+    input_stl = tmp_path / "model.stl"
+    cli_png = tmp_path / "cli_lbm.png"
+    box.export(input_stl)
+    assert (
+        main(
+            [
+                "flow-preview",
+                str(input_stl),
+                str(cli_png),
+                "--nx",
+                "100",
+                "--ny",
+                "50",
+                "--timesteps",
+                "40",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert cli_png.exists()
+    assert payload["view"] == "front"
+    assert payload["obstacle_cells"] > 0
 

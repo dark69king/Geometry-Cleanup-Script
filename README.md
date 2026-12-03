@@ -14,7 +14,8 @@ Code-based 3D model correction, watertight surface repair, and CFD/FEA character
   - Winding and outward normal correction
   - Optional CFD ground alignment (`--center-ground`: centers X/Y at origin and rests min Z on `Z = 0`)
 - **CFD Characterization**: Computes exact voxel-silhouette frontal projected area along `x`, `y`, or `z`, characteristic length, and recommended external aerodynamics domain bounds (`<stem>_cfd_metrics.json`).
-- **Interactive Mode (`interactive`)**: Guided prompt workflow for quick single-file preparation (`<stem>_cfd_ready.stl` + `<stem>_cfd_metrics.json`).
+- **2D LBM Flow Preview (`flow-preview`)**: Projects the repaired 3D model's upright view (`front` Y–Z or `side` X–Z) onto a 2D D2Q9 Lattice Boltzmann grid to visualize the vorticity flow field before importing into external CFD software.
+- **Interactive Mode (`tui` / `interactive`)**: Rich terminal dashboard for importing models, inspecting diagnostics, running cleanup, batch processing, and generating 2D/3D previews.
 
 ## Prerequisites
 
@@ -56,6 +57,12 @@ geometry-cleanup inspect path\to\model.stl --json
 ```powershell
 geometry-cleanup repair path\to\raw_model.stl path\to\clean_model.stl `
   --unit mm --center-ground --keep-largest --flow-axis x --metrics-out metrics.json
+```
+
+### 2D LBM Flow-Field Preview (Front Upright View)
+
+```powershell
+geometry-cleanup flow-preview path\to\clean_model.stl --view front --timesteps 1500
 ```
 
 ### Python API

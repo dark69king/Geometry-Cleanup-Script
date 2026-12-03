@@ -25,6 +25,7 @@ classifiers = [
 ]
 dependencies = [
   "fast-simplification>=0.1.7",
+  "matplotlib>=3.8.0",
   "networkx>=3.0",
   "numpy>=1.26.0",
   "pymeshfix>=0.16.0",
