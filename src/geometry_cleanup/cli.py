@@ -7,10 +7,11 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from geometry_cleanup.cfd import UNIT_SCALES, characterize_cfd, detect_unit
+from geometry_cleanup.cfd import UNIT_SCALES, characterize_cfd
 from geometry_cleanup.diagnostics import MeshReport, inspect_mesh
 from geometry_cleanup.io import load_mesh, save_mesh
 from geometry_cleanup.repair import CleanupConfig, cleanup_mesh
+from geometry_cleanup.tui import run_tui
 
 
 def _format_report(label: str, report: MeshReport) -> str:
@@ -34,96 +35,6 @@ def _format_report(label: str, report: MeshReport) -> str:
         f"CFD/FEA Ready      : {report.is_cfd_fea_ready}",
     ]
     return "\n".join(lines)
-
-
-def _prompt_file_path() -> Path:
-    """Prompt user for a 3D model path, handling drag-and-drop quotes cleanly."""
-    supported = {".stl", ".obj", ".ply", ".off"}
-    while True:
-        raw = (
-            input("\nEnter path to 3D file (.stl, .obj, .ply, .off): ")
-            .strip()
-            .strip('"')
-            .strip("'")
-        )
-        path = Path(raw).expanduser().resolve()
-        if not path.is_file():
-            print(f"  [Error] File not found: {path}")
-            continue
-        if path.suffix.lower() not in supported:
-            print(f"  [Error] Unsupported format '{path.suffix}'. Use {sorted(supported)}.")
-            continue
-        return path
-
-
-def _prompt_unit(raw_extents) -> str:
-    """Display raw dimensions and ask the user for the source unit."""
-    guess = detect_unit(raw_extents)
-    max_dim = float(max(raw_extents))
-    print(f"\nRaw bounding box extents: {[round(float(x), 3) for x in raw_extents]}")
-    print(f"Detected likely unit: '{guess}' (max dimension = {max_dim:.2f})")
-
-    while True:
-        unit = input(f"Select source units [m / cm / mm / in] (default: {guess}): ").strip().lower()
-        unit = unit or guess
-        if unit in UNIT_SCALES:
-            return unit
-        print("  [Error] Choose one of: m, cm, mm, in.")
-
-
-def _prompt_flow_axis() -> str:
-    """Prompt for the primary freestream flow direction."""
-    while True:
-        axis = input("Primary flow axis [x / y / z] (default: x): ").strip().lower() or "x"
-        if axis in {"x", "y", "z"}:
-            return axis
-        print("  [Error] Choose 'x', 'y', or 'z'.")
-
-
-def _prompt_target_faces(current_faces: int) -> int | None:
-    """Optionally decimate dense scans to speed up CFD meshing."""
-    print(f"\nCurrent triangle count: {current_faces:,}")
-    raw = input("Target max face count for decimation (Enter to skip, e.g. 50000): ").strip()
-    if not raw:
-        return None
-    try:
-        target = int(raw)
-        return target if 0 < target < current_faces else None
-    except ValueError:
-        print("  [Warning] Invalid number; skipping decimation.")
-        return None
-
-
-def _run_interactive() -> int:
-    """Run interactive end-to-end CFD geometry preparation and characterization."""
-    input_path = _prompt_file_path()
-    print(f"Loading '{input_path.name}'...")
-    raw_mesh = load_mesh(input_path)
-
-    unit = _prompt_unit(raw_mesh.extents)
-    flow_axis = _prompt_flow_axis()
-    target_faces = _prompt_target_faces(len(raw_mesh.faces))
-
-    print("\nProcessing geometry...")
-    config = CleanupConfig(
-        unit=unit,
-        target_faces=target_faces,
-        center_xy_ground_z=True,
-    )
-    result = cleanup_mesh(raw_mesh, config=config)
-    metrics = characterize_cfd(result.mesh, source_file=input_path, flow_axis=flow_axis)
-
-    output_stl = input_path.with_name(f"{input_path.stem}_cfd_ready.stl")
-    output_json = input_path.with_name(f"{input_path.stem}_cfd_metrics.json")
-
-    save_mesh(result.mesh, output_stl)
-    output_json.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-
-    print("\n--- Processing Complete ---")
-    print(f"Cleaned STL : {output_stl}")
-    print(f"Metrics JSON: {output_json}")
-    print(json.dumps(metrics, indent=2))
-    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -220,9 +131,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     repair_cmd.add_argument("--json", action="store_true", help="Print summary as JSON.")
 
-    subparsers.add_parser(
-        "interactive",
-        help="Run guided interactive CFD geometry cleanup and characterization.",
+    tui_cmd = subparsers.add_parser(
+        "tui",
+        aliases=["interactive"],
+        help="Launch the interactive terminal window for geometry import, inspection, and cleanup.",
+    )
+    tui_cmd.add_argument(
+        "--dir",
+        default=None,
+        help="Workspace directory to scan for models/ and data/ (default: current directory).",
     )
 
     return parser
@@ -233,8 +150,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command in (None, "interactive"):
-        return _run_interactive()
+    if args.command is None:
+        return run_tui()
+    if args.command in ("tui", "interactive"):
+        base_dir = Path(args.dir) if getattr(args, "dir", None) else None
+        return run_tui(base_dir=base_dir)
 
     if args.command == "inspect":
         mesh = load_mesh(args.input)

@@ -29,10 +29,27 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# Secrets, keys, licenses, and environment files (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.lic
+*secret*
+*credential*
+ansys_license*
+
 # Large CAD / mesh / simulation artifacts (keep tests/fixtures/ tracked)
 data/raw/
 data/processed/
 data/output/
+models/*_cfd_metrics.json
+models/*_cfd_ready.*
 *.stl
 *.obj
 *.ply

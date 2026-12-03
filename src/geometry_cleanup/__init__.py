@@ -11,11 +11,13 @@ from geometry_cleanup.cfd import (
 from geometry_cleanup.diagnostics import MeshReport, inspect_mesh
 from geometry_cleanup.io import load_mesh, save_mesh
 from geometry_cleanup.repair import CleanupConfig, CleanupResult, cleanup_mesh
+from geometry_cleanup.tui import GeometryCleanupTUI, run_tui
 
 __all__ = [
     "UNIT_SCALES",
     "CleanupConfig",
     "CleanupResult",
+    "GeometryCleanupTUI",
     "MeshReport",
     "align_to_cfd_ground",
     "characterize_cfd",
@@ -25,6 +27,7 @@ __all__ = [
     "inspect_mesh",
     "load_mesh",
     "recommended_domain_box",
+    "run_tui",
     "save_mesh",
 ]
 

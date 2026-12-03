@@ -28,6 +28,7 @@ dependencies = [
   "networkx>=3.0",
   "numpy>=1.26.0",
   "pymeshfix>=0.16.0",
+  "rich>=13.0.0",
   "scipy>=1.11.0",
   "trimesh>=4.0.0",
 ]

@@ -10,6 +10,7 @@ import trimesh
 
 from geometry_cleanup import (
     CleanupConfig,
+    GeometryCleanupTUI,
     characterize_cfd,
     cleanup_mesh,
     compute_frontal_area,
@@ -135,3 +136,34 @@ def test_cli_inspect_and_repair_with_metrics_roundtrip(tmp_path: Path, capsys) -
     assert metrics_json.exists()
     assert repair_out["after"]["is_cfd_fea_ready"] is True
     assert np.isclose(repair_out["cfd_metrics"]["volume_m3"], 1.0, atol=1e-3)
+
+
+def test_tui_import_inspect_repair_and_reports(tmp_path: Path) -> None:
+    from rich.console import Console
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    sample_stl = models_dir / "part.stl"
+
+    box = trimesh.creation.box(extents=(1000.0, 500.0, 500.0))
+    open_box = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[:-1], process=False)
+    open_box.export(sample_stl)
+
+    # Scripted TUI session:
+    # 1 -> import #1 -> 2 -> inspect (x)
+    # -> 3 -> repair (mm, x, skip decimation, no keep_largest, center)
+    # -> 4 -> view report #1 -> 0 exit
+    responses = iter(["1", "1", "2", "x", "3", "mm", "x", "", "n", "y", "4", "1", "0"])
+    console = Console(record=True, width=120)
+    tui = GeometryCleanupTUI(
+        base_dir=tmp_path,
+        console=console,
+        input_fn=lambda _prompt: next(responses),
+    )
+
+    assert tui.run() == 0
+    assert (models_dir / "part_cfd_ready.stl").exists()
+    assert (models_dir / "part_cfd_metrics.json").exists()
+    assert tui.active_report is not None
+    assert tui.active_report.is_cfd_fea_ready is True
+
