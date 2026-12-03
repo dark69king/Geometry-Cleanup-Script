@@ -1,4 +1,4 @@
-"""Tests for 3D geometry diagnostics, cleanup, and CLI."""
+"""Tests for 3D geometry diagnostics, cleanup, CFD characterization, and CLI."""
 
 from __future__ import annotations
 
@@ -8,7 +8,14 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from geometry_cleanup import CleanupConfig, cleanup_mesh, inspect_mesh
+from geometry_cleanup import (
+    CleanupConfig,
+    characterize_cfd,
+    cleanup_mesh,
+    compute_frontal_area,
+    detect_unit,
+    inspect_mesh,
+)
 from geometry_cleanup.cli import main
 
 
@@ -50,26 +57,54 @@ def test_cleanup_repairs_hole_flipped_normals_and_degenerate_face() -> None:
     assert np.isclose(result.after.volume or 0.0, 1.0)
 
 
-def test_cleanup_keep_largest_component_and_scale() -> None:
+def test_cleanup_keep_largest_component_unit_and_ground_alignment() -> None:
     main_box = trimesh.creation.box(extents=(1000.0, 1000.0, 1000.0))
+    main_box.apply_translation((500.0, -300.0, 200.0))
     stray_shard = trimesh.creation.icosphere(subdivisions=0, radius=5.0)
     stray_shard.apply_translation((2500.0, 0.0, 0.0))
     combined = trimesh.util.concatenate([main_box, stray_shard])
 
-    config = CleanupConfig(keep_largest_component=True, scale_factor=0.001)
+    assert detect_unit(combined.extents) == "mm"
+
+    config = CleanupConfig(
+        unit="mm",
+        keep_largest_component=True,
+        center_xy_ground_z=True,
+    )
     result = cleanup_mesh(combined, config=config)
 
     assert result.before.component_count == 2
     assert result.after.component_count == 1
     assert result.after.is_cfd_fea_ready
     assert np.isclose(result.after.volume or 0.0, 1.0)
+    assert np.allclose(result.after.bounds_min, (-0.5, -0.5, 0.0), atol=1e-5)
+    assert np.allclose(result.after.bounds_max, (0.5, 0.5, 1.0), atol=1e-5)
 
 
-def test_cli_inspect_and_repair_roundtrip(tmp_path: Path, capsys) -> None:
+def test_cleanup_decimation_and_cfd_characterization() -> None:
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
+    assert len(sphere.faces) > 200
+
+    result = cleanup_mesh(sphere, CleanupConfig(target_faces=120, center_xy_ground_z=True))
+    assert result.after.face_count <= 130
+    assert result.after.is_watertight
+
+    box = trimesh.creation.box(extents=(2.0, 1.0, 1.0))
+    frontal = compute_frontal_area(box, flow_axis="x", grid_resolution=100)
+    assert np.isclose(frontal, 1.0, rtol=0.05)
+
+    metrics = characterize_cfd(box, flow_axis="x", grid_resolution=100)
+    assert metrics["characteristic_length_m"] == 1.0
+    assert metrics["recommended_domain_box_m"]["x_max"] == 12.0
+    assert metrics["recommended_domain_box_m"]["z_min"] == 0.0
+
+
+def test_cli_inspect_and_repair_with_metrics_roundtrip(tmp_path: Path, capsys) -> None:
     input_stl = tmp_path / "broken.stl"
     output_stl = tmp_path / "repaired.stl"
+    metrics_json = tmp_path / "metrics.json"
 
-    box = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box = trimesh.creation.box(extents=(1000.0, 1000.0, 1000.0))
     open_box = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[:-1], process=False)
     open_box.export(input_stl)
 
@@ -77,7 +112,26 @@ def test_cli_inspect_and_repair_roundtrip(tmp_path: Path, capsys) -> None:
     inspect_out = json.loads(capsys.readouterr().out)
     assert inspect_out["is_watertight"] is False
 
-    assert main(["repair", str(input_stl), str(output_stl), "--json"]) == 0
+    assert (
+        main(
+            [
+                "repair",
+                str(input_stl),
+                str(output_stl),
+                "--unit",
+                "mm",
+                "--center-ground",
+                "--flow-axis",
+                "x",
+                "--metrics-out",
+                str(metrics_json),
+                "--json",
+            ]
+        )
+        == 0
+    )
     repair_out = json.loads(capsys.readouterr().out)
     assert output_stl.exists()
+    assert metrics_json.exists()
     assert repair_out["after"]["is_cfd_fea_ready"] is True
+    assert np.isclose(repair_out["cfd_metrics"]["volume_m3"], 1.0, atol=1e-3)

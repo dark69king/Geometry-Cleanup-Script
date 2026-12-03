@@ -1,18 +1,20 @@
 # Geometry Cleanup Script
 
-Code-based 3D model correction and surface mesh diagnostics toolkit designed to prepare CAD/tessellated geometries for downstream **CFD** and **FEA** workflows.
+Code-based 3D model correction, watertight surface repair, and CFD/FEA characterization toolkit.
 
 ## Features
 
-- **Pre-meshing Diagnostics (`inspect`)**: Reports watertightness, winding consistency, Euler characteristic, boundary edges, non-manifold edges, degenerate faces, triangle aspect ratios, surface area, and enclosed volume.
+- **Pre-meshing Diagnostics (`inspect`)**: Reports watertightness, winding consistency, Euler characteristic, boundary edges, non-manifold edges, degenerate faces, triangle aspect ratios, surface area, enclosed volume, and optional CFD characterization.
 - **Automated Mesh Repair (`repair`)**:
-  - Coordinate scaling (e.g., `mm` to `m` via `--scale 0.001`)
-  - Vertex welding within configurable precision
-  - Degenerate and duplicate face removal
-  - Optional removal of stray disconnected shells (`--keep-largest`)
-  - Surface hole filling
+  - Unit conversion (`m`, `cm`, `mm`, `in` via `--unit`) or custom scaling (`--scale`)
+  - Vertex welding and degenerate/duplicate face removal
+  - Primary topology repair via **PyMeshFix** (`pymeshfix`), with **voxel surface wrapping** (marching cubes) fallback for severely non-watertight scans
+  - Optional quadric decimation (`--target-faces` via `fast-simplification`)
+  - Optional stray-shell removal (`--keep-largest`)
   - Winding and outward normal correction
-- **CLI & Python API**: Scriptable command-line interface (`geometry-cleanup`) and typed Python package (`geometry_cleanup`).
+  - Optional CFD ground alignment (`--center-ground`: centers X/Y at origin and rests min Z on `Z = 0`)
+- **CFD Characterization**: Computes exact voxel-silhouette frontal projected area along `x`, `y`, or `z`, characteristic length, and recommended external aerodynamics domain bounds (`<stem>_cfd_metrics.json`).
+- **Interactive Mode (`interactive`)**: Guided prompt workflow for quick single-file preparation (`<stem>_cfd_ready.stl` + `<stem>_cfd_metrics.json`).
 
 ## Prerequisites
 
@@ -30,32 +32,49 @@ py -3.13 -m venv .venv
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
 
-# Optional: install extended CFD/FEA meshing backends (meshio, pyvista, gmsh, pymeshfix)
-pip install -e ".[fea-cfd]"
+# Optional: install full PyAnsys suite and additional CFD/FEA meshing backends
+pip install -e ".[pyansys,fea-cfd]"
 ```
 
 ## Usage
 
-### Inspect a 3D mesh
+### Interactive Guided Cleanup
 
 ```powershell
-geometry-cleanup inspect path\to\model.stl
+geometry-cleanup interactive
+```
+
+### Inspect a 3D Mesh
+
+```powershell
+geometry-cleanup inspect path\to\model.stl --flow-axis x
 geometry-cleanup inspect path\to\model.stl --json
 ```
 
-### Repair a 3D mesh for CFD / FEA
+### Repair & Characterize for CFD / FEA
 
 ```powershell
-geometry-cleanup repair path\to\raw_model.stl path\to\clean_model.stl --scale 0.001 --keep-largest
+geometry-cleanup repair path\to\raw_model.stl path\to\clean_model.stl `
+  --unit mm --center-ground --keep-largest --flow-axis x --metrics-out metrics.json
 ```
 
 ### Python API
 
 ```python
-from geometry_cleanup import CleanupConfig, cleanup_mesh, load_mesh, save_mesh
+from geometry_cleanup import (
+    CleanupConfig,
+    characterize_cfd,
+    cleanup_mesh,
+    load_mesh,
+    save_mesh,
+)
 
 mesh = load_mesh("raw_model.stl")
-result = cleanup_mesh(mesh, CleanupConfig(keep_largest_component=True, scale_factor=0.001))
+result = cleanup_mesh(
+    mesh,
+    CleanupConfig(unit="mm", keep_largest_component=True, center_xy_ground_z=True),
+)
+metrics = characterize_cfd(result.mesh, source_file="raw_model.stl", flow_axis="x")
 
 print("Ready for CFD/FEA:", result.after.is_cfd_fea_ready)
 save_mesh(result.mesh, "clean_model.stl")
@@ -76,6 +95,7 @@ pytest
 │   └── ci-workflow.yml
 ├── src/geometry_cleanup/
 │   ├── __init__.py
+│   ├── cfd.py
 │   ├── cli.py
 │   ├── diagnostics.py
 │   ├── io.py
