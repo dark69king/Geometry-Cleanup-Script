@@ -1,0 +1,53 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.whl
+
+# Virtual environments
+.venv/
+venv/
+env/
+.conda/
+
+# Test & lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+
+# Large CAD / mesh / simulation artifacts (keep tests/fixtures/ tracked)
+data/raw/
+data/processed/
+data/output/
+*.stl
+*.obj
+*.ply
+*.off
+*.step
+*.stp
+*.iges
+*.igs
+*.brep
+*.msh
+*.vtk
+*.vtu
+*.vtp
+*.cgns
+*.cas
+*.dat
+*.foam
+!tests/fixtures/**

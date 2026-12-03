@@ -1,0 +1,14 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary 3D / CAD / mesh formats
+*.stl binary
+*.ply binary
+*.step binary
+*.stp binary
+*.msh binary
+*.vtk binary
+*.vtu binary
+*.cgns binary
