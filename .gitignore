@@ -51,6 +51,8 @@ data/output/
 models/*_cfd_metrics.json
 models/*_cfd_ready.*
 models/*_lbm_preview.png
+post_processing/*
+!post_processing/.gitkeep
 *.stl
 *.obj
 *.ply

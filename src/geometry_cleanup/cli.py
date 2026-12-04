@@ -152,13 +152,22 @@ def build_parser() -> argparse.ArgumentParser:
         "output",
         nargs="?",
         default=None,
-        help="Output PNG path (default: <input_stem>_lbm_preview.png).",
+        help="Output PNG path (default: post_processing/<input_stem>_<view>_lbm_preview.png).",
     )
     flow_cmd.add_argument(
         "--view",
         choices=["front", "side"],
         default="front",
         help="Upright projection plane: 'front' (Y-Z) or 'side' (X-Z) (default: front).",
+    )
+    flow_cmd.add_argument(
+        "--facing",
+        choices=["default", "left", "right", "flip"],
+        default="default",
+        help=(
+            "For side view, orient model relative to flow: "
+            "'default', 'left' (into flow), 'right' (with flow), or 'flip'."
+        ),
     )
     flow_cmd.add_argument(
         "--timesteps",
@@ -168,6 +177,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     flow_cmd.add_argument("--nx", type=int, default=400, help="Lattice width (default: 400).")
     flow_cmd.add_argument("--ny", type=int, default=120, help="Lattice height (default: 120).")
+    flow_cmd.add_argument(
+        "--gif-interval",
+        type=int,
+        default=25,
+        help="Timestep interval between timelapse GIF frames (default: 25; 1 = every step).",
+    )
+    flow_cmd.add_argument(
+        "--no-gif",
+        action="store_true",
+        help="Skip saving the timelapse GIF.",
+    )
     flow_cmd.add_argument("--live", action="store_true", help="Display matplotlib window.")
     flow_cmd.add_argument("--json", action="store_true", help="Print preview metadata as JSON.")
 
@@ -255,31 +275,39 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "flow-preview":
         input_path = Path(args.input)
+        post_dir = Path("post_processing")
         output_png = (
             Path(args.output)
             if args.output
-            else input_path.with_name(f"{input_path.stem}_lbm_preview.png")
+            else post_dir / f"{input_path.stem}_{args.view}_lbm_preview.png"
         )
+        output_gif = output_png.with_name(f"{output_png.stem}_timelapse.gif")
         mesh = load_mesh(input_path)
         cfg = LBMConfig(
             nx=args.nx,
             ny=args.ny,
             timesteps=args.timesteps,
             view=args.view,
+            side_facing=args.facing,
             live_plot=args.live,
+            save_gif=not args.no_gif,
+            gif_frame_interval=max(1, args.gif_interval),
         )
         lbm_res = save_lbm_preview(
             mesh,
             output_png,
             config=cfg,
             title=f"{input_path.name} — {args.view.title()} Upright LBM ({args.timesteps} steps)",
+            output_gif=output_gif,
         )
         if args.json:
             print(
                 json.dumps(
                     {
                         "output_image": str(lbm_res.output_image),
+                        "output_gif": str(lbm_res.output_gif) if lbm_res.output_gif else None,
                         "view": lbm_res.view,
+                        "side_facing": args.facing,
                         "grid": [lbm_res.nx, lbm_res.ny],
                         "timesteps": lbm_res.timesteps,
                         "obstacle_cells": int(lbm_res.obstacle_mask.sum()),
@@ -290,6 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             print(f"Saved 2D LBM flow preview to: {lbm_res.output_image}")
+            if lbm_res.output_gif:
+                print(f"Saved 2D LBM timelapse GIF to: {lbm_res.output_gif}")
         return 0
 
     return 1

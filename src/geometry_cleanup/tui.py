@@ -116,7 +116,7 @@ class GeometryCleanupTUI:
         table.add_row("[4]", "View Saved CFD Metrics Reports (*_cfd_metrics.json)")
         table.add_row("[5]", "Batch Clean All Raw Models in models/")
         table.add_row("[6]", "3D Viewport Preview (PyVista)")
-        table.add_row("[7]", "2D Flow Field Preview (LBM Front Upright View)")
+        table.add_row("[7]", "2D Flow Field Preview & Timelapse GIF (LBM Upright View)")
         table.add_row("[0]", "Exit")
         self.console.print(table)
 
@@ -422,7 +422,7 @@ class GeometryCleanupTUI:
         plotter.show()
 
     def flow_preview_2d(self) -> None:
-        """Run a 2D D2Q9 Lattice Boltzmann flow preview on the active model's upright view."""
+        """Run a 2D D2Q9 Lattice Boltzmann flow preview and save PNG + timelapse GIF."""
         if self.active_mesh is None or self.active_path is None:
             self.console.print("[yellow]No model loaded. Import a model first.[/yellow]")
             return
@@ -430,20 +430,50 @@ class GeometryCleanupTUI:
         view = self._ask("Upright view [front / side] (default front): ", "front").lower()
         if view not in {"front", "side"}:
             view = "front"
+
+        side_facing = "default"
+        if view == "side":
+            raw_facing = self._ask(
+                "Side facing [default / left (into flow) / right (with flow) / flip] "
+                "(default default): ",
+                "default",
+            ).lower()
+            if raw_facing in {"default", "left", "right", "flip"}:
+                side_facing = raw_facing
+
         raw_steps = self._ask("LBM timesteps (default 1500): ", "1500")
         timesteps = int(raw_steps) if raw_steps.isdigit() and int(raw_steps) > 0 else 1500
+        raw_interval = self._ask(
+            "Timelapse GIF frame interval (default 25, 1=every step): ", "25"
+        )
+        gif_interval = (
+            int(raw_interval) if raw_interval.isdigit() and int(raw_interval) > 0 else 25
+        )
 
-        out_png = self.active_path.with_name(f"{self.active_path.stem}_lbm_preview.png")
-        cfg = LBMConfig(view=view, timesteps=timesteps, live_plot=False)
+        post_dir = self.base_dir / "post_processing"
+        post_dir.mkdir(parents=True, exist_ok=True)
+        out_png = post_dir / f"{self.active_path.stem}_{view}_lbm_preview.png"
+        out_gif = post_dir / f"{self.active_path.stem}_{view}_lbm_timelapse.gif"
+
+        cfg = LBMConfig(
+            view=view,
+            side_facing=side_facing,
+            timesteps=timesteps,
+            live_plot=False,
+            save_gif=True,
+            gif_frame_interval=gif_interval,
+        )
         with self.console.status(f"Running 2D LBM ({timesteps} steps, {view} view)..."):
             res = save_lbm_preview(
                 self.active_mesh,
                 out_png,
                 config=cfg,
                 title=f"{self.active_path.name} — {view.title()} Upright LBM",
+                output_gif=out_gif,
             )
         self.console.print(
-            f"[green]Saved 2D LBM preview:[/green] {res.output_image} "
+            f"[green]Saved 2D LBM preview:[/green] {res.output_image}\n"
+            f"[green]Saved timelapse GIF:[/green] {res.output_gif} "
             f"(obstacle cells: {int(res.obstacle_mask.sum()):,}, "
             f"max speed: {float(res.speed.max()):.4f})"
         )

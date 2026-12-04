@@ -181,9 +181,21 @@ def test_lbm_front_upright_flow_preview(tmp_path: Path, capsys) -> None:
     res = save_lbm_preview(
         box,
         out_png,
-        config=LBMConfig(nx=120, ny=60, timesteps=60, view="front", live_plot=False),
+        config=LBMConfig(
+            nx=120,
+            ny=60,
+            timesteps=60,
+            view="front",
+            live_plot=False,
+            gif_frame_interval=15,
+        ),
     )
     assert out_png.exists() and out_png.stat().st_size > 0
+    assert res.output_gif is not None and res.output_gif.exists()
+    from PIL import Image
+
+    with Image.open(res.output_gif) as gif_img:
+        assert getattr(gif_img, "n_frames", 1) > 1
     assert np.isfinite(res.speed).all()
 
     input_stl = tmp_path / "model.stl"
@@ -201,6 +213,8 @@ def test_lbm_front_upright_flow_preview(tmp_path: Path, capsys) -> None:
                 "50",
                 "--timesteps",
                 "40",
+                "--gif-interval",
+                "10",
                 "--json",
             ]
         )
@@ -208,6 +222,32 @@ def test_lbm_front_upright_flow_preview(tmp_path: Path, capsys) -> None:
     )
     payload = json.loads(capsys.readouterr().out)
     assert cli_png.exists()
+    assert payload["output_gif"] is not None and Path(payload["output_gif"]).exists()
     assert payload["view"] == "front"
     assert payload["obstacle_cells"] > 0
+
+
+def test_lbm_side_view_facing_orientation() -> None:
+    cone = trimesh.creation.cone(radius=0.4, height=1.2, sections=24)
+    # Rotate cone so its axis lies along X (asymmetric left vs right in side view)
+    rot = trimesh.transformations.rotation_matrix(np.pi / 2.0, [0.0, 1.0, 0.0])
+    cone.apply_transform(rot)
+
+    mask_left = mesh_to_upright_mask(cone, nx=140, ny=70, view="side", side_facing="left")
+    mask_right = mesh_to_upright_mask(cone, nx=140, ny=70, view="side", side_facing="right")
+    assert mask_left.any() and mask_right.any()
+    assert not np.array_equal(mask_left, mask_right)
+
+    # In left-facing mode, the left side of the obstacle should be narrower than the right side
+    cols_left = np.where(mask_left.any(axis=0))[0]
+    mid_l = (cols_left[0] + cols_left[-1]) // 2
+    assert mask_left[:, cols_left[0] : mid_l].sum() < mask_left[:, mid_l : cols_left[-1] + 1].sum()
+
+    # In right-facing mode, the right side of the obstacle should be narrower than the left side
+    cols_right = np.where(mask_right.any(axis=0))[0]
+    mid_r = (cols_right[0] + cols_right[-1]) // 2
+    assert (
+        mask_right[:, mid_r : cols_right[-1] + 1].sum()
+        < mask_right[:, cols_right[0] : mid_r].sum()
+    )
 

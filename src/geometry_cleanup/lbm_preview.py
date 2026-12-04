@@ -30,10 +30,14 @@ class LBMConfig:
     tau: float = 0.60
     timesteps: int = 1500
     view: str = "front"
+    side_facing: str = "default"
     obstacle_height_fraction: float = 0.30
     inlet_velocity: float = 0.07
     seed: int = 42
     live_plot: bool = False
+    save_gif: bool = True
+    gif_frame_interval: int = 25
+    gif_fps: int = 12
 
 
 @dataclass
@@ -48,6 +52,36 @@ class LBMResult:
     timesteps: int
     view: str
     output_image: Path | None = None
+    output_gif: Path | None = None
+
+
+def _orient_silhouette_for_flow(sil: np.ndarray, side_facing: str) -> np.ndarray:
+    """Orient a 2D side-view silhouette horizontally relative to left-to-right flow."""
+    facing_key = side_facing.lower()
+    if facing_key not in {"default", "left", "right", "flip"}:
+        raise ValueError(
+            f"Unsupported side_facing '{side_facing}'. "
+            "Choose 'default', 'left', 'right', or 'flip'."
+        )
+    if facing_key == "default":
+        return sil
+    if facing_key == "flip":
+        return sil[:, ::-1]
+
+    w = sil.shape[1]
+    band = max(1, w // 4)
+    left_fill = int(sil[:, :band].sum())
+    right_fill = int(sil[:, -band:].sum())
+    if left_fill == right_fill:
+        return sil
+
+    # Treat the narrower/smaller-area end as the leading nose of the geometry.
+    nose_on_left = left_fill < right_fill
+    if (facing_key == "left" and not nose_on_left) or (
+        facing_key == "right" and nose_on_left
+    ):
+        return sil[:, ::-1]
+    return sil
 
 
 def mesh_to_upright_mask(
@@ -56,11 +90,14 @@ def mesh_to_upright_mask(
     ny: int = 120,
     view: str = "front",
     height_fraction: float = 0.30,
+    side_facing: str = "default",
 ) -> np.ndarray:
     """Project a 3D mesh into a 2D upright boolean obstacle mask of shape (ny, nx).
 
     - ``view="front"`` projects along X onto the upright (Y horizontal, Z vertical) plane.
     - ``view="side"`` projects along Y onto the upright (X horizontal, Z vertical) plane.
+      ``side_facing`` controls horizontal orientation: ``'default'``, ``'left'``
+      (nose into oncoming flow), ``'right'`` (nose downstream), or ``'flip'``.
     """
     view_key = view.lower()
     if view_key not in {"front", "side"}:
@@ -88,6 +125,11 @@ def mesh_to_upright_mask(
     h_src, w_src = sil.shape
     if h_src == 0 or w_src == 0:
         raise ValueError("Mesh projection produced an empty 2D silhouette.")
+
+    if view_key == "side":
+        sil = _orient_silhouette_for_flow(sil, side_facing)
+    elif side_facing.lower() == "flip":
+        sil = sil[:, ::-1]
 
     # Resample nearest-neighbor to fit target_h while preserving aspect ratio
     scale = target_h / h_src
@@ -117,9 +159,20 @@ def _equilibrium(
     return feq
 
 
+def _compute_vorticity(ux: np.ndarray, uy: np.ndarray, obstacle_mask: np.ndarray) -> np.ndarray:
+    """Compute 2D curl (vorticity) with obstacle cells masked as NaN."""
+    vorticity = (np.roll(ux, -1, axis=0) - np.roll(ux, 1, axis=0)) - (
+        np.roll(uy, -1, axis=1) - np.roll(uy, 1, axis=1)
+    )
+    vorticity[obstacle_mask] = np.nan
+    return vorticity
+
+
 def run_lbm_2d(
     obstacle_mask: np.ndarray,
     config: LBMConfig | None = None,
+    frames_out: list[tuple[int, np.ndarray]] | None = None,
+    capture_interval: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run D2Q9 Lattice Boltzmann flow around a 2D boolean obstacle mask."""
     cfg = config or LBMConfig()
@@ -139,7 +192,7 @@ def run_lbm_2d(
     ux = np.zeros((ny, nx), dtype=np.float64)
     uy = np.zeros((ny, nx), dtype=np.float64)
 
-    for _ in range(cfg.timesteps):
+    for step in range(1, cfg.timesteps + 1):
         # Streaming
         for i, cx, cy in zip(_IDXS, _CXS, _CYS, strict=True):
             f[:, :, i] = np.roll(f[:, :, i], int(cx), axis=1)
@@ -171,12 +224,18 @@ def run_lbm_2d(
         f += -(1.0 / cfg.tau) * (f - feq)
         f[obstacle_mask, :] = bndry_f
 
+        if frames_out is not None and capture_interval > 0 and (
+            step == 1 or step % capture_interval == 0 or step == cfg.timesteps
+        ):
+            ux_snap = ux.copy()
+            uy_snap = uy.copy()
+            ux_snap[obstacle_mask] = 0.0
+            uy_snap[obstacle_mask] = 0.0
+            frames_out.append((step, _compute_vorticity(ux_snap, uy_snap, obstacle_mask)))
+
     ux[obstacle_mask] = 0.0
     uy[obstacle_mask] = 0.0
-    vorticity = (np.roll(ux, -1, axis=0) - np.roll(ux, 1, axis=0)) - (
-        np.roll(uy, -1, axis=1) - np.roll(uy, 1, axis=1)
-    )
-    vorticity[obstacle_mask] = np.nan
+    vorticity = _compute_vorticity(ux, uy, obstacle_mask)
     speed = np.sqrt(ux**2 + uy**2)
     speed[obstacle_mask] = 0.0
     return vorticity, speed
@@ -187,14 +246,16 @@ def save_lbm_preview(
     output_image: str | Path,
     config: LBMConfig | None = None,
     title: str | None = None,
+    output_gif: str | Path | None = None,
 ) -> LBMResult:
-    """Project a 3D mesh's upright view, run 2D LBM, and save a vorticity preview PNG."""
+    """Project a 3D mesh's upright view, run 2D LBM, and save PNG + timelapse GIF."""
     cfg = config or LBMConfig()
     if not cfg.live_plot:
         import matplotlib
 
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from PIL import Image
 
     mask = mesh_to_upright_mask(
         mesh,
@@ -202,8 +263,16 @@ def save_lbm_preview(
         ny=cfg.ny,
         view=cfg.view,
         height_fraction=cfg.obstacle_height_fraction,
+        side_facing=cfg.side_facing,
     )
-    vorticity, speed = run_lbm_2d(mask, config=cfg)
+    frames: list[tuple[int, np.ndarray]] = []
+    interval = max(1, cfg.gif_frame_interval) if cfg.save_gif else 0
+    vorticity, speed = run_lbm_2d(
+        mask,
+        config=cfg,
+        frames_out=frames if cfg.save_gif else None,
+        capture_interval=interval,
+    )
 
     out_path = Path(output_image)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,19 +282,45 @@ def save_lbm_preview(
     valid_vort = np.abs(vorticity[~mask])
     v_lim = float(np.nanpercentile(valid_vort, 98.5)) if valid_vort.size else 0.02
     v_lim = max(v_lim, 1e-4)
-    ax.imshow(masked_vort, cmap="bwr", vmin=-v_lim, vmax=v_lim, origin="lower")
+    vort_im = ax.imshow(masked_vort, cmap="bwr", vmin=-v_lim, vmax=v_lim, origin="lower")
     ax.imshow(np.where(mask, 0.25, np.nan), cmap="gray", vmin=0, vmax=1, origin="lower")
     ax.set_aspect("equal")
     ax.set_xticks([])
     ax.set_yticks([])
-    chart_title = title or (
+    base_title = title or (
         f"2D LBM Flow Preview ({cfg.view.title()} Upright View, {cfg.timesteps} steps)"
     )
-    ax.set_title(chart_title, fontsize=10)
+    title_obj = ax.set_title(base_title, fontsize=10)
     fig.tight_layout()
     fig.savefig(out_path, dpi=240)
     if cfg.live_plot:
         plt.show()
+
+    gif_path: Path | None = None
+    if cfg.save_gif and frames:
+        gif_path = (
+            Path(output_gif)
+            if output_gif is not None
+            else out_path.with_name(f"{out_path.stem}_timelapse.gif")
+        )
+        gif_path.parent.mkdir(parents=True, exist_ok=True)
+        pil_frames: list[Image.Image] = []
+        for step_num, frame_vort in frames:
+            vort_im.set_data(np.ma.array(frame_vort, mask=mask))
+            title_obj.set_text(f"{base_title} [step {step_num}/{cfg.timesteps}]")
+            fig.canvas.draw()
+            rgba = np.asarray(fig.canvas.buffer_rgba())
+            pil_frames.append(Image.fromarray(rgba[..., :3]).copy())
+
+        duration_ms = max(20, int(1000 / max(1, cfg.gif_fps)))
+        pil_frames[0].save(
+            gif_path,
+            save_all=True,
+            append_images=pil_frames[1:],
+            duration=duration_ms,
+            loop=0,
+        )
+
     plt.close(fig)
 
     return LBMResult(
@@ -237,4 +332,5 @@ def save_lbm_preview(
         timesteps=cfg.timesteps,
         view=cfg.view,
         output_image=out_path,
+        output_gif=gif_path,
     )

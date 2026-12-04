@@ -14,8 +14,13 @@ Code-based 3D model correction, watertight surface repair, and CFD/FEA character
   - Winding and outward normal correction
   - Optional CFD ground alignment (`--center-ground`: centers X/Y at origin and rests min Z on `Z = 0`)
 - **CFD Characterization**: Computes exact voxel-silhouette frontal projected area along `x`, `y`, or `z`, characteristic length, and recommended external aerodynamics domain bounds (`<stem>_cfd_metrics.json`).
-- **2D LBM Flow Preview (`flow-preview`)**: Projects the repaired 3D model's upright view (`front` Y–Z or `side` X–Z) onto a 2D D2Q9 Lattice Boltzmann grid to visualize the vorticity flow field before importing into external CFD software.
-- **Interactive Mode (`tui` / `interactive`)**: Rich terminal dashboard for importing models, inspecting diagnostics, running cleanup, batch processing, and generating 2D/3D previews.
+- **2D LBM Flow Preview & Timelapse (`flow-preview`)**:
+  - Projects the repaired 3D model's upright view (`front` Y–Z or `side` X–Z) onto a 2D D2Q9 Lattice Boltzmann grid
+  - Geometry-aware side-view orientation (`--facing default|left|right|flip`) to point the model's leading edge into or with the flow
+  - Saves both the final vorticity PNG and an animated simulation timelapse GIF (`--gif-interval`, `--no-gif`) into `post_processing/`
+- **Interactive Mode (`tui` / `interactive`)**: Rich terminal studio for importing models, inspecting diagnostics & CFD metrics, configuring and running cleanup, viewing saved `*_cfd_metrics.json` reports, batch cleaning `models/`, launching a 3D PyVista viewport, and generating 2D LBM flow previews + timelapse GIFs.
+
+![2D LBM Side-View Flow Timelapse](docs/assets/bat_side_lbm_timelapse.gif)
 
 ## Prerequisites
 
@@ -59,10 +64,17 @@ geometry-cleanup repair path\to\raw_model.stl path\to\clean_model.stl `
   --unit mm --center-ground --keep-largest --flow-axis x --metrics-out metrics.json
 ```
 
-### 2D LBM Flow-Field Preview (Front Upright View)
+### 2D LBM Flow-Field Preview & Timelapse GIF
 
 ```powershell
+# Front upright view (saves PNG + timelapse GIF to post_processing/)
 geometry-cleanup flow-preview path\to\clean_model.stl --view front --timesteps 1500
+
+# Side upright view facing into the flow, capturing every 25th iteration
+geometry-cleanup flow-preview path\to\clean_model.stl --view side --facing left --gif-interval 25
+
+# Custom grid / skip GIF / JSON metadata
+geometry-cleanup flow-preview path\to\clean_model.stl --nx 400 --ny 120 --no-gif --json
 ```
 
 ### Python API
@@ -99,14 +111,20 @@ pytest
 ```text
 .
 ├── docs/
+│   ├── assets/
+│   │   └── bat_side_lbm_timelapse.gif
 │   └── ci-workflow.yml
+├── post_processing/
+│   └── .gitkeep
 ├── src/geometry_cleanup/
 │   ├── __init__.py
 │   ├── cfd.py
 │   ├── cli.py
 │   ├── diagnostics.py
 │   ├── io.py
-│   └── repair.py
+│   ├── lbm_preview.py
+│   ├── repair.py
+│   └── tui.py
 ├── tests/
 │   └── test_cleanup.py
 ├── LICENSE
