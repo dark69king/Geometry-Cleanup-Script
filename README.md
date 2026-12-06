@@ -34,8 +34,10 @@ Code-based 3D model correction, watertight surface repair, and CFD/FEA character
 #### Subsonic LBM (High/Low Pressure Zones & Wake Eddies + Streamlines)
 ![2D Subsonic LBM Pressure and Wake Eddies](docs/assets/bat_side_lbm_preview.png)
 
-#### Side-View Vorticity Timelapse
-![2D LBM Side-View Flow Timelapse](docs/assets/bat_side_lbm_timelapse.gif)
+#### Timelapse Previews (Supersonic Schlieren vs. Subsonic Vorticity)
+| Supersonic Mach 2.0 Schlieren Timelapse | Subsonic LBM Vorticity Timelapse |
+| :---: | :---: |
+| ![2D Supersonic Mach 2.0 Schlieren Timelapse](docs/assets/bat_side_mach2.0_shock_timelapse.gif) | ![2D LBM Side-View Flow Timelapse](docs/assets/bat_side_lbm_timelapse.gif) |
 
 ## Prerequisites
 
@@ -144,7 +146,8 @@ pytest
 │   ├── assets/
 │   │   ├── bat_side_lbm_preview.png
 │   │   ├── bat_side_lbm_timelapse.gif
-│   │   └── bat_side_mach2.0_shock.png
+│   │   ├── bat_side_mach2.0_shock.png
+│   │   └── bat_side_mach2.0_shock_timelapse.gif
 │   └── ci-workflow.yml
 ├── post_processing/
 │   └── .gitkeep
