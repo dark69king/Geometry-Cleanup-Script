@@ -347,4 +347,17 @@ def test_bento_gui_window_smoke(tmp_path: Path, monkeypatch) -> None:
     app.processEvents()
 
 
+def test_top_view_and_rotation_mask() -> None:
+    cone = trimesh.creation.cone(radius=0.35, height=1.2, sections=24)
+    rot = trimesh.transformations.rotation_matrix(np.pi / 2.0, [0.0, 1.0, 0.0])
+    cone.apply_transform(rot)
+
+    mask_top = mesh_to_upright_mask(cone, nx=160, ny=80, view="top", rotation_deg=0.0)
+    mask_rot = mesh_to_upright_mask(cone, nx=160, ny=80, view="top", rotation_deg=35.0)
+    assert mask_top.shape == (80, 160)
+    assert mask_top.any() and mask_rot.any()
+    assert not np.array_equal(mask_top, mask_rot)
+
+
+
 

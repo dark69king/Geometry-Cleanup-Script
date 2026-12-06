@@ -169,9 +169,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     flow_cmd.add_argument(
         "--view",
-        choices=["front", "side"],
+        choices=["front", "side", "top"],
         default="front",
-        help="Upright projection plane: 'front' (Y-Z) or 'side' (X-Z) (default: front).",
+        help="Projection plane: 'front' (Y-Z), 'side' (X-Z), or 'top' (X-Y) (default: front).",
     )
     flow_cmd.add_argument(
         "--facing",
@@ -183,13 +183,19 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     flow_cmd.add_argument(
+        "--rotate",
+        type=float,
+        default=0.0,
+        help="In-plane rotation / angle of attack in degrees (default: 0.0).",
+    )
+    flow_cmd.add_argument(
         "--timesteps",
         type=int,
         default=1500,
         help="Number of LBM timesteps (default: 1500).",
     )
-    flow_cmd.add_argument("--nx", type=int, default=400, help="Lattice width (default: 400).")
-    flow_cmd.add_argument("--ny", type=int, default=120, help="Lattice height (default: 120).")
+    flow_cmd.add_argument("--nx", type=int, default=480, help="Lattice width (default: 480).")
+    flow_cmd.add_argument("--ny", type=int, default=160, help="Lattice height (default: 160).")
     flow_cmd.add_argument(
         "--gif-interval",
         type=int,
@@ -217,9 +223,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     shock_cmd.add_argument(
         "--view",
-        choices=["front", "side"],
+        choices=["front", "side", "top"],
         default="side",
-        help="Upright projection plane: 'front' (Y-Z) or 'side' (X-Z) (default: side).",
+        help="Projection plane: 'front' (Y-Z), 'side' (X-Z), or 'top' (X-Y) (default: side).",
     )
     shock_cmd.add_argument(
         "--facing",
@@ -229,6 +235,12 @@ def build_parser() -> argparse.ArgumentParser:
             "For side view, orient model relative to flow: "
             "'default', 'left' (into flow), 'right' (with flow), or 'flip'."
         ),
+    )
+    shock_cmd.add_argument(
+        "--rotate",
+        type=float,
+        default=0.0,
+        help="In-plane rotation / angle of attack in degrees (default: 0.0).",
     )
     shock_cmd.add_argument(
         "--mach",
@@ -248,8 +260,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=600,
         help="Number of Euler timesteps (default: 600).",
     )
-    shock_cmd.add_argument("--nx", type=int, default=400, help="Grid width (default: 400).")
-    shock_cmd.add_argument("--ny", type=int, default=160, help="Grid height (default: 160).")
+    shock_cmd.add_argument("--nx", type=int, default=480, help="Grid width (default: 480).")
+    shock_cmd.add_argument("--ny", type=int, default=192, help="Grid height (default: 192).")
     shock_cmd.add_argument(
         "--gif-interval",
         type=int,
@@ -367,6 +379,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             timesteps=args.timesteps,
             view=args.view,
             side_facing=args.facing,
+            rotation_deg=args.rotate,
             live_plot=args.live,
             save_gif=not args.no_gif,
             gif_frame_interval=max(1, args.gif_interval),
@@ -417,6 +430,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             timesteps=args.timesteps,
             view=args.view,
             side_facing=args.facing,
+            rotation_deg=args.rotate,
             field=args.field,
             live_plot=args.live,
             save_gif=not args.no_gif,

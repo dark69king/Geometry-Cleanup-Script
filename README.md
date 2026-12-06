@@ -2,6 +2,8 @@
 
 Code-based 3D model correction, watertight surface repair, and CFD/FEA characterization toolkit.
 
+> See [FEATURES.md](FEATURES.md) for the full feature breakdown and recent updates.
+
 ## Features
 
 - **Pre-meshing Diagnostics (`inspect`)**: Reports watertightness, winding consistency, Euler characteristic, boundary edges, non-manifold edges, degenerate faces, triangle aspect ratios, surface area, enclosed volume, and optional CFD characterization.

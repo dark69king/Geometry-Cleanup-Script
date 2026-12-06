@@ -15,14 +15,15 @@ from geometry_cleanup.lbm_preview import mesh_to_upright_mask
 class SupersonicConfig:
     """Configuration for the 2D Compressible Euler supersonic shock preview."""
 
-    nx: int = 400
-    ny: int = 160
+    nx: int = 480
+    ny: int = 192
     mach: float = 2.0
     gamma: float = 1.4
     cfl: float = 0.45
     timesteps: int = 600
     view: str = "side"
     side_facing: str = "left"
+    rotation_deg: float = 0.0
     obstacle_height_fraction: float = 0.25
     seed: int = 42
     live_plot: bool = False
@@ -312,6 +313,7 @@ def save_supersonic_preview(
         view=cfg.view,
         height_fraction=cfg.obstacle_height_fraction,
         side_facing=cfg.side_facing,
+        rotation_deg=cfg.rotation_deg,
     )
     frames: list[tuple[int, np.ndarray]] = []
     interval = max(1, cfg.gif_frame_interval) if cfg.save_gif else 0
@@ -374,11 +376,16 @@ def save_supersonic_preview(
             rgba = np.asarray(fig.canvas.buffer_rgba())
             pil_frames.append(Image.fromarray(rgba[..., :3]).copy())
 
+        master_palette = pil_frames[-1].quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+        quantized_frames = [
+            frame.quantize(palette=master_palette, dither=Image.Dither.NONE)
+            for frame in pil_frames
+        ]
         duration_ms = max(20, int(1000 / max(1, cfg.gif_fps)))
-        pil_frames[0].save(
+        quantized_frames[0].save(
             gif_path,
             save_all=True,
-            append_images=pil_frames[1:],
+            append_images=quantized_frames[1:],
             duration=duration_ms,
             loop=0,
         )

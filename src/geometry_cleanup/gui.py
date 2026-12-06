@@ -559,9 +559,9 @@ class GeometryCleanupWindow(QMainWindow):
         self.cmb_regime.currentIndexChanged.connect(self._on_regime_changed)
         sim_grid.addWidget(self.cmb_regime, 0, 1)
 
-        sim_grid.addWidget(QLabel("Upright View"), 1, 0)
+        sim_grid.addWidget(QLabel("Projection View"), 1, 0)
         self.cmb_view = QComboBox()
-        self.cmb_view.addItems(["side", "front"])
+        self.cmb_view.addItems(["side", "front", "top"])
         self.cmb_view.currentIndexChanged.connect(self._refresh_orientation_preview)
         sim_grid.addWidget(self.cmb_view, 1, 1)
 
@@ -571,30 +571,38 @@ class GeometryCleanupWindow(QMainWindow):
         self.cmb_facing.currentIndexChanged.connect(self._refresh_orientation_preview)
         sim_grid.addWidget(self.cmb_facing, 2, 1)
 
-        sim_grid.addWidget(QLabel("Mach Number"), 3, 0)
+        sim_grid.addWidget(QLabel("Rotation / AoA (°)"), 3, 0)
+        self.spn_rotation = QDoubleSpinBox()
+        self.spn_rotation.setRange(-180.0, 180.0)
+        self.spn_rotation.setSingleStep(5.0)
+        self.spn_rotation.setValue(0.0)
+        self.spn_rotation.valueChanged.connect(self._refresh_orientation_preview)
+        sim_grid.addWidget(self.spn_rotation, 3, 1)
+
+        sim_grid.addWidget(QLabel("Mach Number"), 4, 0)
         self.spn_mach = QDoubleSpinBox()
         self.spn_mach.setRange(0.5, 6.0)
         self.spn_mach.setSingleStep(0.25)
         self.spn_mach.setValue(2.0)
-        sim_grid.addWidget(self.spn_mach, 3, 1)
+        sim_grid.addWidget(self.spn_mach, 4, 1)
 
-        sim_grid.addWidget(QLabel("Field"), 4, 0)
+        sim_grid.addWidget(QLabel("Field"), 5, 0)
         self.cmb_field = QComboBox()
         self.cmb_field.addItems(["schlieren", "mach"])
-        sim_grid.addWidget(self.cmb_field, 4, 1)
+        sim_grid.addWidget(self.cmb_field, 5, 1)
 
-        sim_grid.addWidget(QLabel("Timesteps"), 5, 0)
+        sim_grid.addWidget(QLabel("Timesteps"), 6, 0)
         self.spn_steps = QSpinBox()
         self.spn_steps.setRange(20, 10000)
         self.spn_steps.setSingleStep(100)
         self.spn_steps.setValue(600)
-        sim_grid.addWidget(self.spn_steps, 5, 1)
+        sim_grid.addWidget(self.spn_steps, 6, 1)
 
-        sim_grid.addWidget(QLabel("GIF Interval"), 6, 0)
+        sim_grid.addWidget(QLabel("GIF Interval"), 7, 0)
         self.spn_gif_interval = QSpinBox()
         self.spn_gif_interval.setRange(1, 500)
         self.spn_gif_interval.setValue(15)
-        sim_grid.addWidget(self.spn_gif_interval, 6, 1)
+        sim_grid.addWidget(self.spn_gif_interval, 7, 1)
 
         sim_lay.addLayout(sim_grid)
 
@@ -1064,6 +1072,7 @@ class GeometryCleanupWindow(QMainWindow):
         is_supersonic = self.cmb_regime.currentIndex() == 0
         view = self.cmb_view.currentText()
         facing = self.cmb_facing.currentText()
+        rot_deg = float(self.spn_rotation.value())
         mach = float(self.spn_mach.value())
         field = self.cmb_field.currentText()
         steps = int(self.spn_steps.value())
@@ -1080,6 +1089,7 @@ class GeometryCleanupWindow(QMainWindow):
                 cfg = SupersonicConfig(
                     view=view,
                     side_facing=facing,
+                    rotation_deg=rot_deg,
                     mach=mach,
                     field=field,
                     timesteps=steps,
@@ -1103,6 +1113,7 @@ class GeometryCleanupWindow(QMainWindow):
             cfg_lbm = LBMConfig(
                 view=view,
                 side_facing=facing,
+                rotation_deg=rot_deg,
                 timesteps=steps,
                 live_plot=False,
                 save_gif=save_gif,
@@ -1171,17 +1182,20 @@ class GeometryCleanupWindow(QMainWindow):
             return
         view = self.cmb_view.currentText()
         facing = self.cmb_facing.currentText()
+        rot_deg = float(self.spn_rotation.value())
         self.lbl_orient_info.setText(
-            f"View: {view.upper()}  |  Facing: {facing.upper()}  |  Flow: Left → Right"
+            f"View: {view.upper()}  |  Facing: {facing.upper()}  |  "
+            f"Rot: {rot_deg:+.0f}°  |  Flow: L → R"
         )
         try:
             mask = mesh_to_upright_mask(
                 self.active_mesh,
-                nx=220,
-                ny=90,
+                nx=260,
+                ny=110,
                 view=view,
                 height_fraction=0.45,
                 side_facing=facing,
+                rotation_deg=rot_deg,
             )
         except Exception as exc:
             self.lbl_orient_preview.setText(f"Orientation preview failed: {exc}")

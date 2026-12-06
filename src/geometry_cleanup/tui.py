@@ -429,8 +429,8 @@ class GeometryCleanupTUI:
             self.console.print("[yellow]No model loaded. Import a model first.[/yellow]")
             return
 
-        view = self._ask("Upright view [front / side] (default front): ", "front").lower()
-        if view not in {"front", "side"}:
+        view = self._ask("Projection view [front / side / top] (default front): ", "front").lower()
+        if view not in {"front", "side", "top"}:
             view = "front"
 
         side_facing = "default"
@@ -442,6 +442,12 @@ class GeometryCleanupTUI:
             ).lower()
             if raw_facing in {"default", "left", "right", "flip"}:
                 side_facing = raw_facing
+
+        raw_rot = self._ask("In-plane rotation / AoA in degrees (default 0): ", "0")
+        try:
+            rotation_deg = float(raw_rot)
+        except ValueError:
+            rotation_deg = 0.0
 
         raw_steps = self._ask("LBM timesteps (default 1500): ", "1500")
         timesteps = int(raw_steps) if raw_steps.isdigit() and int(raw_steps) > 0 else 1500
@@ -460,6 +466,7 @@ class GeometryCleanupTUI:
         cfg = LBMConfig(
             view=view,
             side_facing=side_facing,
+            rotation_deg=rotation_deg,
             timesteps=timesteps,
             live_plot=False,
             save_gif=True,
@@ -486,8 +493,8 @@ class GeometryCleanupTUI:
             self.console.print("[yellow]No model loaded. Import a model first.[/yellow]")
             return
 
-        view = self._ask("Upright view [front / side] (default side): ", "side").lower()
-        if view not in {"front", "side"}:
+        view = self._ask("Projection view [front / side / top] (default side): ", "side").lower()
+        if view not in {"front", "side", "top"}:
             view = "side"
 
         side_facing = "left"
@@ -499,6 +506,12 @@ class GeometryCleanupTUI:
             ).lower()
             if raw_facing in {"default", "left", "right", "flip"}:
                 side_facing = raw_facing
+
+        raw_rot = self._ask("In-plane rotation / AoA in degrees (default 0): ", "0")
+        try:
+            rotation_deg = float(raw_rot)
+        except ValueError:
+            rotation_deg = 0.0
 
         raw_mach = self._ask("Freestream Mach number (default 2.0): ", "2.0")
         try:
@@ -527,6 +540,7 @@ class GeometryCleanupTUI:
         cfg = SupersonicConfig(
             view=view,
             side_facing=side_facing,
+            rotation_deg=rotation_deg,
             mach=mach,
             field=field,
             timesteps=timesteps,

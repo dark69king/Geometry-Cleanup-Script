@@ -24,13 +24,14 @@ _BOUNCE_IDX = [0, 5, 6, 7, 8, 1, 2, 3, 4]
 class LBMConfig:
     """Configuration for the 2D D2Q9 Lattice Boltzmann flow preview."""
 
-    nx: int = 400
-    ny: int = 120
+    nx: int = 480
+    ny: int = 160
     rho0: float = 100.0
     tau: float = 0.545
     timesteps: int = 1500
     view: str = "front"
     side_facing: str = "default"
+    rotation_deg: float = 0.0
     obstacle_height_fraction: float = 0.30
     inlet_velocity: float = 0.08
     seed: int = 42
@@ -87,22 +88,25 @@ def _orient_silhouette_for_flow(sil: np.ndarray, side_facing: str) -> np.ndarray
 
 def mesh_to_upright_mask(
     mesh: trimesh.Trimesh,
-    nx: int = 400,
-    ny: int = 120,
+    nx: int = 480,
+    ny: int = 160,
     view: str = "front",
     height_fraction: float = 0.30,
     side_facing: str = "default",
+    rotation_deg: float = 0.0,
 ) -> np.ndarray:
-    """Project a 3D mesh into a 2D upright boolean obstacle mask of shape (ny, nx).
+    """Project a 3D mesh into a 2D boolean obstacle mask of shape (ny, nx).
 
     - ``view="front"`` projects along X onto the upright (Y horizontal, Z vertical) plane.
     - ``view="side"`` projects along Y onto the upright (X horizontal, Z vertical) plane.
-      ``side_facing`` controls horizontal orientation: ``'default'``, ``'left'``
-      (nose into oncoming flow), ``'right'`` (nose downstream), or ``'flip'``.
+    - ``view="top"`` projects along Z onto the planform (X horizontal, Y vertical) plane.
+    - ``side_facing`` controls horizontal orientation: ``'default'``, ``'left'``,
+      ``'right'``, or ``'flip'``.
+    - ``rotation_deg`` rotates the 2D silhouette in-plane (angle of attack in degrees).
     """
     view_key = view.lower()
-    if view_key not in {"front", "side"}:
-        raise ValueError(f"Unsupported view '{view}'. Choose 'front' or 'side'.")
+    if view_key not in {"front", "side", "top"}:
+        raise ValueError(f"Unsupported view '{view}'. Choose 'front', 'side', or 'top'.")
 
     extents = np.asarray(mesh.extents, dtype=np.float64)
     max_extent = float(np.max(extents))
@@ -111,17 +115,17 @@ def mesh_to_upright_mask(
 
     # Target height in lattice cells, preserving 3D aspect ratio
     target_h = max(6, int(round(ny * height_fraction)))
-    z_extent = max(float(extents[2]), 1e-9)
-    pitch = z_extent / target_h
-    # Ensure voxel grid stays fast even for extreme aspect ratios
-    pitch = max(pitch, max_extent / 220.0)
+    vert_idx = 1 if view_key == "top" else 2
+    vert_extent = max(float(extents[vert_idx]), 1e-9)
+    pitch = vert_extent / max(target_h, 24)
+    # High-resolution voxel grid bounded to keep runtime fast
+    pitch = max(pitch, max_extent / 360.0)
 
     vox = mesh.voxelized(pitch=pitch).matrix  # shape: (vx, vy, vz)
-    # Project along depth axis: front -> collapse X (axis 0) => (vy, vz)
-    # side -> collapse Y (axis 1) => (vx, vz)
-    proj_2d = vox.any(axis=0 if view_key == "front" else 1)  # (horiz, vert_z)
+    axis_map = {"front": 0, "side": 1, "top": 2}
+    proj_2d = vox.any(axis=axis_map[view_key])
 
-    # Transpose so rows=Z (vertical) and cols=horizontal
+    # Transpose so rows=vertical and cols=horizontal
     sil = proj_2d.T  # shape: (h_cells, w_cells)
     h_src, w_src = sil.shape
     if h_src == 0 or w_src == 0:
@@ -131,6 +135,12 @@ def mesh_to_upright_mask(
         sil = _orient_silhouette_for_flow(sil, side_facing)
     elif side_facing.lower() == "flip":
         sil = sil[:, ::-1]
+
+    if abs(rotation_deg) > 1e-6:
+        from scipy.ndimage import rotate
+
+        sil = rotate(sil.astype(np.uint8), angle=rotation_deg, reshape=True, order=0) > 0
+        h_src, w_src = sil.shape
 
     # Resample nearest-neighbor to fit target_h while preserving aspect ratio
     scale = target_h / h_src
@@ -279,6 +289,7 @@ def save_lbm_preview(
         view=cfg.view,
         height_fraction=cfg.obstacle_height_fraction,
         side_facing=cfg.side_facing,
+        rotation_deg=cfg.rotation_deg,
     )
     frames: list[tuple[int, np.ndarray]] = []
     p_frames: list[tuple[int, np.ndarray]] = []
@@ -375,11 +386,17 @@ def save_lbm_preview(
             rgba = np.asarray(fig.canvas.buffer_rgba())
             pil_frames.append(Image.fromarray(rgba[..., :3]).copy())
 
+        # Quantize all frames against a single shared palette to prevent colorbar/legend twitches
+        master_palette = pil_frames[-1].quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+        quantized_frames = [
+            frame.quantize(palette=master_palette, dither=Image.Dither.NONE)
+            for frame in pil_frames
+        ]
         duration_ms = max(20, int(1000 / max(1, cfg.gif_fps)))
-        pil_frames[0].save(
+        quantized_frames[0].save(
             gif_path,
             save_all=True,
-            append_images=pil_frames[1:],
+            append_images=quantized_frames[1:],
             duration=duration_ms,
             loop=0,
         )
