@@ -1044,9 +1044,8 @@ class GeometryCleanupWindow(QMainWindow):
         compat = self.last_compatibility or build_compatibility_report(
             self.active_mesh, self.active_report
         )
-        # Include any matching PNGs already in post_processing/ plus tracked run images
-        discovered_pngs = sorted(post_dir.glob(f"{stem}_*.png"))
-        all_imgs = list(dict.fromkeys([*self._generated_images, *discovered_pngs]))
+        # Only include simulation PNGs generated during the current model session
+        all_imgs = [p for p in self._generated_images if p.exists()]
         report = self.active_report
         metrics = self.last_metrics
         model_name = self.active_path.name
