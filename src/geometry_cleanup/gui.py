@@ -1,4 +1,4 @@
-"""Bento-Box desktop GUI for Geometry Cleanup Studio (PySide6 + PyVistaQt)."""
+"""Liquid-Glass Bento Grid desktop GUI for Geometry Cleanup Studio (PySide6 + PyVistaQt)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -16,8 +17,18 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np
 import trimesh
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QColor, QImage, QMovie, QPainter, QPen, QPixmap
+from PySide6.QtCore import QObject, QPointF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QMouseEvent,
+    QMovie,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -48,168 +59,269 @@ from geometry_cleanup.repair import CleanupConfig, cleanup_mesh
 from geometry_cleanup.report_pdf import generate_pdf_report
 from geometry_cleanup.supersonic_preview import SupersonicConfig, save_supersonic_preview
 
-_BENTO_QSS = """
-QMainWindow, QWidget#rootCanvas {
-    background-color: #0b0f17;
+_LIQUID_GLASS_QSS = """
+QMainWindow {
+    background-color: #101214;
     color: #f8fafc;
     font-family: "Segoe UI", "Inter", sans-serif;
     font-size: 10pt;
 }
-QLabel, QCheckBox {
+QWidget {
     color: #f8fafc;
-}
-QCheckBox::indicator {
-    width: 15px;
-    height: 15px;
-    border-radius: 4px;
-    border: 1px solid #475569;
-    background-color: #0d131d;
-}
-QCheckBox::indicator:checked {
-    background-color: #0284c7;
-    border-color: #38bdf8;
 }
 QFrame#bentoCard {
-    background-color: #131a26;
-    border: 1px solid #243044;
-    border-radius: 14px;
+    background-color: rgba(26, 36, 40, 178);
+    border: 1px solid rgba(255, 255, 255, 34);
+    border-radius: 18px;
 }
 QFrame#kpiTile {
-    background-color: #0e141e;
-    border: 1px solid #1e293b;
-    border-radius: 10px;
+    background-color: rgba(14, 20, 24, 165);
+    border: 1px solid rgba(255, 255, 255, 20);
+    border-radius: 12px;
+}
+QFrame#alertWarn {
+    background-color: rgba(120, 53, 15, 130);
+    border: 1px solid rgba(251, 191, 36, 130);
+    border-radius: 12px;
+}
+QFrame#alertOk {
+    background-color: rgba(6, 78, 59, 120);
+    border: 1px solid rgba(52, 211, 153, 120);
+    border-radius: 12px;
+}
+QLabel, QCheckBox {
+    color: #f8fafc;
+    background-color: transparent;
 }
 QLabel#heroTitle {
-    font-size: 15pt;
+    font-size: 18pt;
     font-weight: 700;
-    color: #f8fafc;
+    color: #ffffff;
 }
 QLabel#heroSubtitle {
-    font-size: 9pt;
-    color: #94a3b8;
+    font-size: 9.5pt;
+    color: rgba(226, 232, 240, 190);
 }
 QLabel#cardTitle {
-    font-size: 11pt;
-    font-weight: 600;
-    color: #f1f5f9;
+    font-size: 9.5pt;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    color: rgba(203, 213, 225, 220);
 }
 QLabel#kpiLabel {
     font-size: 8.5pt;
-    color: #64748b;
+    color: rgba(148, 163, 184, 220);
 }
 QLabel#kpiValue {
-    font-size: 11pt;
-    font-weight: 600;
-    color: #e2e8f0;
+    font-size: 11.5pt;
+    font-weight: 700;
+    color: #ffffff;
 }
 QLabel#badgeNeutral {
-    background-color: #1e293b;
-    color: #cbd5e1;
-    border-radius: 10px;
-    padding: 4px 10px;
+    background-color: rgba(255, 255, 255, 20);
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 36);
+    border-radius: 13px;
+    padding: 5px 12px;
     font-size: 9pt;
     font-weight: 600;
 }
 QLabel#badgeReady {
-    background-color: #064e3b;
+    background-color: rgba(16, 185, 129, 45);
     color: #6ee7b7;
-    border: 1px solid #10b981;
-    border-radius: 10px;
-    padding: 4px 10px;
+    border: 1px solid rgba(52, 211, 153, 160);
+    border-radius: 13px;
+    padding: 5px 12px;
     font-size: 9pt;
     font-weight: 600;
 }
 QLabel#badgeWarn {
-    background-color: #451a1a;
+    background-color: rgba(239, 68, 68, 45);
     color: #fca5a5;
-    border: 1px solid #ef4444;
-    border-radius: 10px;
-    padding: 4px 10px;
+    border: 1px solid rgba(248, 113, 113, 160);
+    border-radius: 13px;
+    padding: 5px 12px;
     font-size: 9pt;
     font-weight: 600;
 }
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 65);
+    background-color: rgba(15, 23, 30, 180);
+}
+QCheckBox::indicator:checked {
+    background-color: #22d3ee;
+    border-color: #67e8f9;
+}
 QPushButton {
-    background-color: #1e293b;
-    color: #e2e8f0;
-    border: 1px solid #334155;
-    border-radius: 9px;
+    background-color: rgba(255, 255, 255, 18);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 48);
+    border-radius: 14px;
     padding: 7px 14px;
     font-weight: 600;
 }
 QPushButton:hover {
-    background-color: #273549;
-    border-color: #475569;
+    background-color: rgba(255, 255, 255, 34);
+    border-color: rgba(255, 255, 255, 95);
 }
 QPushButton:disabled {
-    background-color: #111827;
-    color: #475569;
-    border-color: #1f2937;
+    background-color: rgba(255, 255, 255, 8);
+    color: rgba(148, 163, 184, 110);
+    border-color: rgba(255, 255, 255, 18);
 }
 QPushButton#primaryBtn {
-    background-color: #0284c7;
+    background-color: rgba(14, 165, 233, 155);
     color: #ffffff;
-    border: 1px solid #38bdf8;
+    border: 1px solid rgba(125, 211, 252, 190);
 }
 QPushButton#primaryBtn:hover {
-    background-color: #0369a1;
+    background-color: rgba(2, 132, 199, 210);
 }
 QPushButton#accentBtn {
-    background-color: #0891b2;
+    background-color: rgba(217, 119, 6, 150);
     color: #ffffff;
-    border: 1px solid #22d3ee;
+    border: 1px solid rgba(251, 191, 36, 180);
 }
 QPushButton#accentBtn:hover {
-    background-color: #0e7490;
+    background-color: rgba(180, 83, 9, 210);
+}
+QPushButton#miniAlertBtn {
+    background-color: rgba(251, 191, 36, 35);
+    color: #fde68a;
+    border: 1px solid rgba(251, 191, 36, 130);
+    border-radius: 9px;
+    padding: 4px 10px;
+    font-size: 8.5pt;
+}
+QPushButton#miniAlertBtn:hover {
+    background-color: rgba(251, 191, 36, 65);
 }
 QPushButton#tabBtn {
-    background-color: #0f1622;
-    color: #94a3b8;
-    border: 1px solid #1e293b;
+    background-color: rgba(255, 255, 255, 12);
+    color: #cbd5e1;
+    border: 1px solid rgba(255, 255, 255, 28);
+    border-radius: 11px;
     padding: 5px 12px;
 }
 QPushButton#tabBtn:checked {
-    background-color: #1e293b;
-    color: #38bdf8;
-    border-color: #0284c7;
+    background-color: rgba(34, 211, 238, 55);
+    color: #ffffff;
+    border-color: rgba(103, 232, 249, 175);
 }
 QComboBox, QSpinBox, QDoubleSpinBox {
-    background-color: #0d131d;
+    background-color: rgba(12, 18, 22, 190);
     color: #f8fafc;
-    border: 1px solid #293548;
-    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 38);
+    border-radius: 9px;
     padding: 4px 8px;
 }
 QComboBox QAbstractItemView {
-    background-color: #131a26;
+    background-color: #162026;
     color: #f8fafc;
     selection-background-color: #0284c7;
     selection-color: #ffffff;
-    border: 1px solid #334155;
+    border: 1px solid rgba(255, 255, 255, 50);
 }
 QTextEdit#logBox {
-    background-color: #0c111a;
-    color: #cbd5e1;
-    border: 1px solid #1e293b;
-    border-radius: 9px;
+    background-color: rgba(12, 17, 21, 185);
+    color: #f1f5f9;
+    border: 1px solid rgba(255, 255, 255, 24);
+    border-radius: 12px;
     font-family: "Consolas", "Cascadia Mono", monospace;
     font-size: 9pt;
 }
 QProgressBar {
-    background-color: #0e141e;
-    border: 1px solid #1e293b;
-    border-radius: 5px;
+    background-color: rgba(12, 18, 22, 180);
+    border: 1px solid rgba(255, 255, 255, 30);
+    border-radius: 6px;
     height: 8px;
     text-align: center;
 }
 QProgressBar::chunk {
-    background-color: #22d3ee;
-    border-radius: 4px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #22d3ee, stop:1 #f59e0b);
+    border-radius: 5px;
 }
 QScrollArea {
     border: none;
     background-color: transparent;
 }
 """
+
+
+class _LiquidGlassCanvas(QWidget):
+    """Root canvas that paints a flowing teal/amber atmospheric gradient."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self._target = QPointF(0.65, 0.35)
+        self._current = QPointF(0.65, 0.35)
+        self._phase = 0.0
+        self._simulating = False
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(33)
+        self._anim_timer.timeout.connect(self._tick)
+        self._anim_timer.start()
+
+    def set_simulating(self, active: bool) -> None:
+        self._simulating = active
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        w = max(1, self.width())
+        h = max(1, self.height())
+        pos = event.position()
+        self._target = QPointF(
+            min(1.0, max(0.0, pos.x() / w)),
+            min(1.0, max(0.0, pos.y() / h)),
+        )
+        super().mouseMoveEvent(event)
+
+    def _tick(self) -> None:
+        self._phase += 0.05 if self._simulating else 0.015
+        if self._simulating:
+            tx = 0.5 + 0.25 * float(np.cos(self._phase))
+            ty = 0.45 + 0.2 * float(np.sin(self._phase * 1.3))
+            self._target = QPointF(tx, ty)
+
+        dx = self._target.x() - self._current.x()
+        dy = self._target.y() - self._current.y()
+        if abs(dx) > 0.001 or abs(dy) > 0.001 or self._simulating:
+            self._current = QPointF(
+                self._current.x() + dx * 0.08,
+                self._current.y() + dy * 0.08,
+            )
+            self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        painter.fillRect(self.rect(), QColor("#101214"))
+
+        # Cool teal atmospheric glow following cursor / flow
+        cx1 = self._current.x() * w
+        cy1 = self._current.y() * h
+        grad1 = QRadialGradient(cx1, cy1, max(w, h) * 0.55)
+        grad1.setColorAt(0.0, QColor(28, 86, 98, 125 if self._simulating else 95))
+        grad1.setColorAt(0.55, QColor(18, 52, 62, 48))
+        grad1.setColorAt(1.0, QColor(16, 18, 20, 0))
+        painter.fillRect(self.rect(), grad1)
+
+        # Warm amber/copper counter-glow (like the Bento reference light flare)
+        cx2 = (1.0 - self._current.x() * 0.6) * w
+        cy2 = (0.25 + 0.35 * self._current.y()) * h
+        grad2 = QRadialGradient(cx2, cy2, max(w, h) * 0.45)
+        grad2.setColorAt(0.0, QColor(168, 96, 48, 85 if self._simulating else 65))
+        grad2.setColorAt(0.55, QColor(92, 54, 34, 30))
+        grad2.setColorAt(1.0, QColor(16, 18, 20, 0))
+        painter.fillRect(self.rect(), grad2)
+        painter.end()
+        super().paintEvent(event)
 
 
 class _WorkerSignals(QObject):
@@ -237,14 +349,14 @@ class _TaskWorker(QRunnable):
 
 
 def _make_card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
-    """Create a rounded Bento card container with consistent margins."""
+    """Create a liquid-glass Bento card container with consistent margins."""
     card = QFrame()
     card.setObjectName("bentoCard")
     layout = QVBoxLayout(card)
     layout.setContentsMargins(14, 12, 14, 12)
     layout.setSpacing(10)
     if title:
-        lbl = QLabel(title)
+        lbl = QLabel(f"•  {title.upper()}  •")
         lbl.setObjectName("cardTitle")
         layout.addWidget(lbl)
     return card, layout
@@ -267,7 +379,7 @@ def _make_kpi_tile(label_text: str, initial: str = "—") -> tuple[QFrame, QLabe
 
 
 class GeometryCleanupWindow(QMainWindow):
-    """Main Bento-Box desktop window for Geometry Cleanup Studio."""
+    """Liquid-Glass Bento Grid desktop window for Geometry Cleanup Studio."""
 
     def __init__(self, base_dir: Path | None = None) -> None:
         super().__init__()
@@ -275,6 +387,8 @@ class GeometryCleanupWindow(QMainWindow):
         self.thread_pool = QThreadPool.globalInstance()
         self._active_workers: list[_TaskWorker] = []
         self._busy = False
+        self._task_started_at = 0.0
+        self._task_label = ""
 
         self.active_path: Path | None = None
         self.active_mesh: trimesh.Trimesh | None = None
@@ -287,33 +401,36 @@ class GeometryCleanupWindow(QMainWindow):
         self._gif_movie: QMovie | None = None
         self._plotter: Any = None
 
-        self.setWindowTitle("Geometry Cleanup Studio — CFD / FEA & Supersonic Preview")
-        self.resize(1380, 860)
-        self.setMinimumSize(1080, 720)
-        self.setStyleSheet(_BENTO_QSS)
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(250)
+        self._elapsed_timer.timeout.connect(self._update_elapsed_status)
+
+        self.setWindowTitle("Geometry Cleanup Studio — Liquid-Glass CFD / FEA")
+        self.resize(1400, 880)
+        self.setMinimumSize(1100, 740)
+        self.setStyleSheet(_LIQUID_GLASS_QSS)
 
         self._build_ui()
         self._update_controls_state()
 
     def _build_ui(self) -> None:
-        root = QWidget()
-        root.setObjectName("rootCanvas")
-        self.setCentralWidget(root)
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(14, 14, 14, 14)
-        outer.setSpacing(12)
+        self._canvas = _LiquidGlassCanvas()
+        self.setCentralWidget(self._canvas)
+        outer = QVBoxLayout(self._canvas)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(14)
 
-        # --- Top Header Bento Card ---
-        header_card, header_lay = _make_card()
+        # --- Minimalist Reference-Style Hero Header ---
         header_row = QHBoxLayout()
         header_row.setSpacing(12)
 
         title_col = QVBoxLayout()
-        title_col.setSpacing(2)
+        title_col.setSpacing(3)
         hero = QLabel("Geometry Cleanup Studio")
         hero.setObjectName("heroTitle")
         sub = QLabel(
-            f"CFD/FEA Mesh Repair • Subsonic LBM & Supersonic Shock Preview | {self.base_dir}"
+            f"Watertight CAD/STL repair, commercial CFD readiness, & 2D LBM / Supersonic shocks  "
+            f"|  {self.base_dir}"
         )
         sub.setObjectName("heroSubtitle")
         title_col.addWidget(hero)
@@ -333,7 +450,7 @@ class GeometryCleanupWindow(QMainWindow):
         self.btn_import.clicked.connect(self._on_import_clicked)
         header_row.addWidget(self.btn_import)
 
-        self.btn_open_post = QPushButton("Open post_processing/")
+        self.btn_open_post = QPushButton("post_processing/ ↗")
         self.btn_open_post.clicked.connect(self._on_open_post_processing)
         header_row.addWidget(self.btn_open_post)
 
@@ -342,21 +459,20 @@ class GeometryCleanupWindow(QMainWindow):
         self.btn_export_pdf.clicked.connect(self._on_export_pdf_clicked)
         header_row.addWidget(self.btn_export_pdf)
 
-        header_lay.addLayout(header_row)
-        outer.addWidget(header_card)
+        outer.addLayout(header_row)
 
-        # --- Middle 2-Column Bento Body ---
+        # --- Middle 2-Column Bento Grid ---
         body_row = QHBoxLayout()
-        body_row.setSpacing(12)
+        body_row.setSpacing(14)
 
-        # Left column wrapped in scroll area for smaller screens
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setFixedWidth(390)
+        left_scroll.setFixedWidth(400)
         left_container = QWidget()
+        left_container.setStyleSheet("background-color: transparent;")
         left_col = QVBoxLayout(left_container)
         left_col.setContentsMargins(0, 0, 4, 0)
-        left_col.setSpacing(12)
+        left_col.setSpacing(14)
 
         # Card 1: Mesh Diagnostics
         diag_card, diag_lay = _make_card("Mesh Diagnostics")
@@ -381,8 +497,25 @@ class GeometryCleanupWindow(QMainWindow):
         diag_lay.addWidget(self.btn_inspect)
         left_col.addWidget(diag_card)
 
-        # Card 2: Repair & ANSYS Cleanup
+        # Card 2: Cleanup & ANSYS Prep + Mini Incompatibility Alerts
         rep_card, rep_lay = _make_card("Cleanup & ANSYS Prep")
+
+        self.alert_frame = QFrame()
+        self.alert_frame.setObjectName("alertWarn")
+        self.alert_frame.setVisible(False)
+        alert_lay = QVBoxLayout(self.alert_frame)
+        alert_lay.setContentsMargins(10, 8, 10, 8)
+        alert_lay.setSpacing(6)
+        self.lbl_alert_text = QLabel("")
+        self.lbl_alert_text.setWordWrap(True)
+        self.lbl_alert_text.setStyleSheet("font-size: 8.8pt; color: #fef3c7;")
+        alert_lay.addWidget(self.lbl_alert_text)
+        self.btn_apply_preset = QPushButton("Apply ANSYS Safe Target (100k faces)")
+        self.btn_apply_preset.setObjectName("miniAlertBtn")
+        self.btn_apply_preset.clicked.connect(self._on_apply_ansys_preset)
+        alert_lay.addWidget(self.btn_apply_preset)
+        rep_lay.addWidget(self.alert_frame)
+
         rep_grid = QGridLayout()
         rep_grid.setSpacing(8)
         rep_grid.addWidget(QLabel("Source Unit"), 0, 0)
@@ -390,7 +523,7 @@ class GeometryCleanupWindow(QMainWindow):
         self.cmb_unit.addItems(["auto", "m", "cm", "mm", "in"])
         rep_grid.addWidget(self.cmb_unit, 0, 1)
 
-        rep_grid.addWidget(QLabel("Flow Axis"), 1, 0)
+        rep_grid.addWidget(QLabel("Flow Axis (Metrics)"), 1, 0)
         self.cmb_axis = QComboBox()
         self.cmb_axis.addItems(["x", "y", "z"])
         rep_grid.addWidget(self.cmb_axis, 1, 1)
@@ -415,8 +548,8 @@ class GeometryCleanupWindow(QMainWindow):
         rep_lay.addWidget(self.btn_repair)
         left_col.addWidget(rep_card)
 
-        # Card 3: 2D Flow & Supersonic Solver
-        sim_card, sim_lay = _make_card("2D Flow & Supersonic Shock Solver")
+        # Card 3: 2D Flow & Supersonic Shock Solver
+        sim_card, sim_lay = _make_card("2D Flow & Supersonic Shock")
         sim_grid = QGridLayout()
         sim_grid.setSpacing(8)
 
@@ -479,21 +612,21 @@ class GeometryCleanupWindow(QMainWindow):
         left_scroll.setWidget(left_container)
         body_row.addWidget(left_scroll)
 
-        # Right Column: 3D Viewport + 2D Orientation Card, then 2D Visualization Card
+        # Right Column: 3D Viewport + 2D Orientation Card, then Post-Processing Card
         right_col = QVBoxLayout()
-        right_col.setSpacing(12)
+        right_col.setSpacing(14)
 
         top_visual_row = QHBoxLayout()
-        top_visual_row.setSpacing(12)
+        top_visual_row.setSpacing(14)
 
         # Card 4a: 3D Interactive Viewport
         view3d_card, view3d_lay = _make_card()
         view3d_hdr = QHBoxLayout()
-        lbl_3d = QLabel("3D Model Viewport")
+        lbl_3d = QLabel("•  3D MODEL VIEWPORT  •")
         lbl_3d.setObjectName("cardTitle")
         view3d_hdr.addWidget(lbl_3d)
         view3d_hdr.addStretch(1)
-        self.chk_edges = QCheckBox("Show Edges")
+        self.chk_edges = QCheckBox("Edges")
         self.chk_edges.toggled.connect(self._refresh_3d_viewport)
         view3d_hdr.addWidget(self.chk_edges)
         self.btn_reset_cam = QPushButton("Reset Camera")
@@ -510,25 +643,25 @@ class GeometryCleanupWindow(QMainWindow):
         top_visual_row.addWidget(view3d_card, 3)
 
         # Card 4b: 2D Side-Facing Orientation Preview Panel
-        orient_card, orient_lay = _make_card("2D Flow Orientation Preview")
+        orient_card, orient_lay = _make_card("2D Flow Orientation")
         self.lbl_orient_info = QLabel("Flow moves Left → Right")
-        self.lbl_orient_info.setStyleSheet("color: #38bdf8; font-size: 9pt;")
+        self.lbl_orient_info.setStyleSheet("color: #38bdf8; font-size: 9pt; font-weight: 600;")
         orient_lay.addWidget(self.lbl_orient_info)
         self.lbl_orient_preview = QLabel("Load a model to preview 2D facing.")
         self.lbl_orient_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_orient_preview.setMinimumSize(240, 210)
         self.lbl_orient_preview.setStyleSheet(
-            "color: #94a3b8; background-color: #0d131d; border-radius: 9px;"
+            "color: #94a3b8; background-color: rgba(12, 18, 22, 180); border-radius: 12px;"
         )
         orient_lay.addWidget(self.lbl_orient_preview, 1)
         top_visual_row.addWidget(orient_card, 2)
 
         right_col.addLayout(top_visual_row, 1)
 
-        # Card 5: 2D Preview / Timelapse / Metrics
+        # Card 5: Post-Processing Visualization & Seamless Sim Overlay
         viz2d_card, viz2d_lay = _make_card()
         viz2d_hdr = QHBoxLayout()
-        lbl_2d = QLabel("Post-Processing Visualization")
+        lbl_2d = QLabel("•  POST-PROCESSING VISUALIZATION  •")
         lbl_2d.setObjectName("cardTitle")
         viz2d_hdr.addWidget(lbl_2d)
         viz2d_hdr.addStretch(1)
@@ -558,10 +691,27 @@ class GeometryCleanupWindow(QMainWindow):
         viz2d_hdr.addWidget(self.btn_tab_metrics)
         viz2d_lay.addLayout(viz2d_hdr)
 
+        # Seamless live simulation status banner inside the visualization card
+        self.sim_banner = QFrame()
+        self.sim_banner.setObjectName("kpiTile")
+        self.sim_banner.setVisible(False)
+        sim_b_lay = QHBoxLayout(self.sim_banner)
+        sim_b_lay.setContentsMargins(12, 6, 12, 6)
+        self.lbl_sim_banner = QLabel("Simulating...")
+        self.lbl_sim_banner.setStyleSheet("color: #67e8f9; font-weight: 600;")
+        sim_b_lay.addWidget(self.lbl_sim_banner, 1)
+        self.sim_banner_bar = QProgressBar()
+        self.sim_banner_bar.setFixedWidth(180)
+        self.sim_banner_bar.setRange(0, 0)
+        sim_b_lay.addWidget(self.sim_banner_bar)
+        viz2d_lay.addWidget(self.sim_banner)
+
         self.viz_stack = QStackedWidget()
         self.viz_stack.setMinimumHeight(240)
 
-        placeholder_qss = "color: #64748b; background-color: #0d131d; border-radius: 9px;"
+        placeholder_qss = (
+            "color: #94a3b8; background-color: rgba(12, 17, 21, 185); border-radius: 12px;"
+        )
         self.lbl_png_view = QLabel("Run a 2D LBM or Supersonic Euler simulation to view output.")
         self.lbl_png_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_png_view.setStyleSheet(placeholder_qss)
@@ -594,7 +744,7 @@ class GeometryCleanupWindow(QMainWindow):
         body_row.addLayout(right_col, 1)
         outer.addLayout(body_row, 1)
 
-        # --- Bottom Status & Log Bento Card ---
+        # --- Bottom Status & Progress Bento Card ---
         footer_card, footer_lay = _make_card()
         footer_lay.setContentsMargins(14, 8, 14, 8)
         status_row = QHBoxLayout()
@@ -613,14 +763,16 @@ class GeometryCleanupWindow(QMainWindow):
             from pyvistaqt import QtInteractor
 
             self._plotter = QtInteractor(self.viewport_container)
-            self._plotter.set_background("#0d131d")
+            self._plotter.set_background("#0c1115")
             self._plotter.add_axes()
             parent_layout.addWidget(self._plotter.interactor)
         except Exception as exc:
             self._plotter = None
             fallback = QLabel(f"3D Viewport unavailable ({exc}).")
             fallback.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            fallback.setStyleSheet("color: #64748b; background-color: #0d131d; border-radius: 9px;")
+            fallback.setStyleSheet(
+                "color: #94a3b8; background-color: rgba(12, 17, 21, 185); border-radius: 12px;"
+            )
             parent_layout.addWidget(fallback)
 
     def _on_regime_changed(self, idx: int) -> None:
@@ -630,13 +782,28 @@ class GeometryCleanupWindow(QMainWindow):
         self.spn_steps.setValue(600 if is_supersonic else 1500)
         self.spn_gif_interval.setValue(15 if is_supersonic else 25)
 
-    def _set_busy(self, busy: bool, message: str = "") -> None:
+    def _update_elapsed_status(self) -> None:
+        if not self._busy:
+            return
+        elapsed = time.monotonic() - self._task_started_at
+        self.lbl_sim_banner.setText(f"{self._task_label}  ({elapsed:.1f}s)")
+
+    def _set_busy(self, busy: bool, message: str = "", show_sim_banner: bool = False) -> None:
         self._busy = busy
+        self._canvas.set_simulating(busy)
         if message:
             self.lbl_status.setText(message)
         if busy:
+            self._task_started_at = time.monotonic()
+            self._task_label = message
             self.progress_bar.setRange(0, 0)
+            if show_sim_banner:
+                self.lbl_sim_banner.setText(message)
+                self.sim_banner.setVisible(True)
+            self._elapsed_timer.start()
         else:
+            self._elapsed_timer.stop()
+            self.sim_banner.setVisible(False)
             self.progress_bar.setRange(0, 1)
             self.progress_bar.setValue(0)
         self._update_controls_state()
@@ -658,10 +825,11 @@ class GeometryCleanupWindow(QMainWindow):
         status_msg: str,
         fn: Callable[[], Any],
         on_success: Callable[[Any], None],
+        show_sim_banner: bool = False,
     ) -> None:
         if self._busy:
             return
-        self._set_busy(True, status_msg)
+        self._set_busy(True, status_msg, show_sim_banner=show_sim_banner)
         worker = _TaskWorker(fn)
         self._active_workers.append(worker)
 
@@ -707,7 +875,9 @@ class GeometryCleanupWindow(QMainWindow):
             compat = build_compatibility_report(mesh, report)
             return path, mesh, report, metrics, compat
 
-        self._run_background(f"Loading {path.name}...", _load, self._on_model_loaded)
+        self._run_background(
+            f"Loading {path.name}...", _load, self._on_model_loaded, show_sim_banner=True
+        )
 
     def _on_model_loaded(
         self,
@@ -721,6 +891,7 @@ class GeometryCleanupWindow(QMainWindow):
         self.last_compatibility = compat
         self._generated_images.clear()
         self._update_diagnostics_ui()
+        self._update_cleanup_alerts()
         self._refresh_3d_viewport()
         self._refresh_orientation_preview()
         self._render_compatibility_html()
@@ -737,7 +908,7 @@ class GeometryCleanupWindow(QMainWindow):
             self.ready_badge.setText("CFD / FEA READY")
             self.ready_badge.setObjectName("badgeReady")
         elif r.is_cfd_fea_ready:
-            self.ready_badge.setText(f"SLIVER WARNING (AR {r.max_aspect_ratio:.0f})")
+            self.ready_badge.setText(f"SLIVER WARNING (AR {r.max_aspect_ratio:,.0f})")
             self.ready_badge.setObjectName("badgeWarn")
         else:
             self.ready_badge.setText("NEEDS REPAIR")
@@ -751,6 +922,42 @@ class GeometryCleanupWindow(QMainWindow):
         self.kpi_aspect.setText(f"{r.max_aspect_ratio:,.1f}")
         self.kpi_comps.setText(str(r.component_count))
         self.kpi_vol.setText(f"{r.volume:.4g}" if r.volume is not None else "Open")
+
+    def _update_cleanup_alerts(self) -> None:
+        r = self.active_report
+        comp = self.last_compatibility
+        if r is None or comp is None:
+            self.alert_frame.setVisible(False)
+            return
+
+        bad_solvers = [
+            s for s in comp.get("solvers", []) if s["status"] in {"INCOMPATIBLE", "WARNING"}
+        ]
+        if not bad_solvers:
+            self.alert_frame.setObjectName("alertOk")
+            self.lbl_alert_text.setStyleSheet("font-size: 8.8pt; color: #a7f3d0;")
+            self.lbl_alert_text.setText(
+                "✓ Model passes all commercial CFD solver checks (ANSYS, SOLIDWORKS, OpenFOAM)."
+            )
+            self.btn_apply_preset.setVisible(False)
+        else:
+            self.alert_frame.setObjectName("alertWarn")
+            self.lbl_alert_text.setStyleSheet("font-size: 8.8pt; color: #fef3c7;")
+            lines = [f"⚠ {s['solver']}: {s['notes']}" for s in bad_solvers[:2]]
+            if len(bad_solvers) > 2:
+                lines.append(f"+ {len(bad_solvers) - 2} more solver alert(s) in Compatibility tab.")
+            self.lbl_alert_text.setText("\n".join(lines))
+            self.btn_apply_preset.setVisible(r.face_count > 100_000)
+
+        self.alert_frame.style().unpolish(self.alert_frame)
+        self.alert_frame.style().polish(self.alert_frame)
+        self.alert_frame.setVisible(True)
+
+    def _on_apply_ansys_preset(self) -> None:
+        self.spn_target_faces.setValue(100_000)
+        self.chk_keep_largest.setChecked(True)
+        self.chk_center_ground.setChecked(True)
+        self.lbl_status.setText("Applied ANSYS-safe preset (100,000 target faces).")
 
     def _refresh_3d_viewport(self) -> None:
         if self._plotter is None or self.active_mesh is None:
@@ -789,6 +996,7 @@ class GeometryCleanupWindow(QMainWindow):
         def _done(res: tuple[MeshReport, dict[str, Any], dict[str, Any]]) -> None:
             self.active_report, self.last_metrics, self.last_compatibility = res
             self._update_diagnostics_ui()
+            self._update_cleanup_alerts()
             self._render_compatibility_html()
             self.txt_metrics.setPlainText(json.dumps(self.last_metrics, indent=2))
             self.lbl_status.setText("Diagnostics, compatibility, and CFD metrics refreshed.")
@@ -833,6 +1041,7 @@ class GeometryCleanupWindow(QMainWindow):
             self.last_metrics = metrics
             self.last_compatibility = compat
             self._update_diagnostics_ui()
+            self._update_cleanup_alerts()
             self._refresh_3d_viewport()
             self._refresh_orientation_preview()
             self._render_compatibility_html()
@@ -840,7 +1049,12 @@ class GeometryCleanupWindow(QMainWindow):
             self._switch_viz_tab(2)
             self.lbl_status.setText(f"Saved repaired mesh: {saved_stl.name}")
 
-        self._run_background("Running cleanup pipeline & exporting CFD-ready STL...", _work, _done)
+        self._run_background(
+            "Running cleanup pipeline & exporting CFD-ready STL...",
+            _work,
+            _done,
+            show_sim_banner=True,
+        )
 
     def _on_run_sim_clicked(self) -> None:
         if self.active_mesh is None or self.active_path is None:
@@ -919,11 +1133,11 @@ class GeometryCleanupWindow(QMainWindow):
             self.lbl_status.setText(msg)
 
         label = (
-            f"Running Supersonic Euler (Mach {mach:.2f})..."
+            f"Running Supersonic Euler (Mach {mach:.2f}, {steps} steps)..."
             if is_supersonic
-            else "Running 2D LBM..."
+            else f"Running 2D LBM ({steps} steps)..."
         )
-        self._run_background(label, _work, _done)
+        self._run_background(label, _work, _done, show_sim_banner=True)
 
     def _load_png_preview(self, png_path: Path) -> None:
         pix = QPixmap(str(png_path))
@@ -974,9 +1188,8 @@ class GeometryCleanupWindow(QMainWindow):
             return
 
         ny, nx = mask.shape
-        rgb = np.full((ny, nx, 3), (13, 19, 29), dtype=np.uint8)
-        rgb[mask] = (56, 189, 248)  # bright cyan silhouette
-        # Flip vertically so Z=0 is at the bottom
+        rgb = np.full((ny, nx, 3), (12, 18, 22), dtype=np.uint8)
+        rgb[mask] = (56, 189, 248)
         rgb_disp = np.ascontiguousarray(rgb[::-1])
         qimg = QImage(rgb_disp.data, nx, ny, 3 * nx, QImage.Format.Format_RGB888)
         pix = QPixmap.fromImage(qimg).scaled(
@@ -984,7 +1197,6 @@ class GeometryCleanupWindow(QMainWindow):
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.FastTransformation,
         )
-        # Draw flow direction arrows on the left inlet side
         painter = QPainter(pix)
         painter.setPen(QPen(QColor("#22d3ee"), 2))
         for frac in (0.25, 0.5, 0.75):
@@ -1000,9 +1212,9 @@ class GeometryCleanupWindow(QMainWindow):
         if not comp:
             return
         badge_colors = {
-            "COMPATIBLE": "#10b981",
-            "WARNING": "#f59e0b",
-            "INCOMPATIBLE": "#ef4444",
+            "COMPATIBLE": "#34d399",
+            "WARNING": "#fbbf24",
+            "INCOMPATIBLE": "#f87171",
         }
         rows = []
         for s in comp.get("solvers", []):
@@ -1011,13 +1223,13 @@ class GeometryCleanupWindow(QMainWindow):
                 f"<tr>"
                 f"<td style='padding:6px 10px; color:#f8fafc;'><b>{s['solver']}</b></td>"
                 f"<td style='padding:6px 10px; color:{color};'><b>{s['status']}</b></td>"
-                f"<td style='padding:6px 10px; color:#cbd5e1;'>{s['notes']}</td>"
+                f"<td style='padding:6px 10px; color:#e2e8f0;'>{s['notes']}</td>"
                 f"</tr>"
             )
         html = (
             "<div style='font-family: Segoe UI, sans-serif; font-size: 9.5pt;'>"
-            f"<p style='color:#94a3b8;'>Min Edge Length: "
-            f"<b style='color:#f8fafc;'>{comp.get('min_edge_length', 0.0):.3e}</b></p>"
+            f"<p style='color:#cbd5e1;'>Min Edge Length: "
+            f"<b style='color:#ffffff;'>{comp.get('min_edge_length', 0.0):.3e}</b></p>"
             "<table cellspacing='0' cellpadding='2' style='width:100%; border-collapse:collapse;'>"
             "<tr style='border-bottom:1px solid #334155; color:#38bdf8;'>"
             "<th align='left' style='padding:6px 10px;'>Software</th>"
@@ -1081,6 +1293,7 @@ class GeometryCleanupWindow(QMainWindow):
             subprocess.Popen(["xdg-open", str(post_dir)])
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
+        self._elapsed_timer.stop()
         if self._gif_movie is not None:
             self._gif_movie.stop()
         if self._plotter is not None:
@@ -1089,7 +1302,7 @@ class GeometryCleanupWindow(QMainWindow):
 
 
 def run_gui(base_dir: Path | None = None) -> int:
-    """Launch the Bento-Box PySide6 desktop GUI."""
+    """Launch the Liquid-Glass Bento Grid PySide6 desktop GUI."""
     app = QApplication.instance() or QApplication(sys.argv)
     window = GeometryCleanupWindow(base_dir=base_dir)
     window.show()
