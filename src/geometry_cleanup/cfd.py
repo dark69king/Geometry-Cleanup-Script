@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import trimesh
+
+if TYPE_CHECKING:
+    from geometry_cleanup.diagnostics import MeshReport
 
 UNIT_SCALES: dict[str, float] = {
     "m": 1.0,
@@ -94,4 +97,125 @@ def characterize_cfd(
         "volume_m3": round(volume, 4) if volume is not None else None,
         "frontal_area_m2": round(frontal_area, 4),
         "recommended_domain_box_m": recommended_domain_box(char_length),
+    }
+
+
+def _eval_solver(
+    name: str,
+    report: MeshReport,
+    min_edge: float,
+    max_faces_warn: int,
+    max_faces_fail: int,
+    max_ar_warn: float,
+    max_ar_fail: float,
+    require_watertight: bool = True,
+) -> dict[str, Any]:
+    """Evaluate mesh compatibility against a commercial CFD solver's thresholds."""
+    issues: list[str] = []
+    warnings: list[str] = []
+
+    if require_watertight and not report.is_watertight:
+        issues.append("Mesh is not watertight (open boundary edges)")
+    if not report.is_winding_consistent:
+        issues.append("Inconsistent face winding / inverted normals")
+    if report.non_manifold_edge_count > 0:
+        issues.append(f"{report.non_manifold_edge_count} non-manifold edge(s)")
+    if report.degenerate_face_count > 0:
+        issues.append(f"{report.degenerate_face_count} degenerate zero-area face(s)")
+    if report.face_count > max_faces_fail:
+        issues.append(
+            f"Face count {report.face_count:,} exceeds limit ({max_faces_fail:,}); decimate"
+        )
+    elif report.face_count > max_faces_warn:
+        warnings.append(
+            f"High face count ({report.face_count:,} > {max_faces_warn:,}); may slow meshing"
+        )
+
+    if report.max_aspect_ratio > max_ar_fail:
+        issues.append(
+            f"Max aspect ratio {report.max_aspect_ratio:,.1f} > {max_ar_fail:.0f} (slivers)"
+        )
+    elif report.max_aspect_ratio > max_ar_warn:
+        warnings.append(
+            f"Elevated aspect ratio {report.max_aspect_ratio:,.1f} > {max_ar_warn:.0f}"
+        )
+
+    if min_edge > 0.0 and min_edge < 1e-5:
+        warnings.append(f"Micro-edges detected (min edge {min_edge:.2e}); check units/tolerance")
+
+    if issues:
+        status = "INCOMPATIBLE"
+        notes = "; ".join(issues + warnings)
+    elif warnings:
+        status = "WARNING"
+        notes = "; ".join(warnings)
+    else:
+        status = "COMPATIBLE"
+        notes = "Passes watertightness, manifoldness, facet count, and aspect-ratio checks"
+
+    return {"solver": name, "status": status, "notes": notes}
+
+
+def build_compatibility_report(
+    mesh: trimesh.Trimesh,
+    report: MeshReport,
+) -> dict[str, Any]:
+    """Assess mesh readiness across major commercial CFD and FEA solvers."""
+    min_edge = (
+        float(np.min(mesh.edges_unique_length))
+        if len(mesh.edges_unique_length) > 0
+        else 0.0
+    )
+
+    solvers = [
+        _eval_solver(
+            "ANSYS Fluent / CFX (Meshing 2019+)",
+            report,
+            min_edge=min_edge,
+            max_faces_warn=100_000,
+            max_faces_fail=250_000,
+            max_ar_warn=25.0,
+            max_ar_fail=100.0,
+        ),
+        _eval_solver(
+            "ANSYS Discovery / SpaceClaim",
+            report,
+            min_edge=min_edge,
+            max_faces_warn=200_000,
+            max_faces_fail=500_000,
+            max_ar_warn=50.0,
+            max_ar_fail=250.0,
+        ),
+        _eval_solver(
+            "SOLIDWORKS Flow Simulation",
+            report,
+            min_edge=min_edge,
+            max_faces_warn=150_000,
+            max_faces_fail=400_000,
+            max_ar_warn=40.0,
+            max_ar_fail=200.0,
+        ),
+        _eval_solver(
+            "Siemens STAR-CCM+",
+            report,
+            min_edge=min_edge,
+            max_faces_warn=250_000,
+            max_faces_fail=600_000,
+            max_ar_warn=50.0,
+            max_ar_fail=250.0,
+        ),
+        _eval_solver(
+            "OpenFOAM (snappyHexMesh / cfMesh)",
+            report,
+            min_edge=min_edge,
+            max_faces_warn=300_000,
+            max_faces_fail=1_000_000,
+            max_ar_warn=100.0,
+            max_ar_fail=500.0,
+        ),
+    ]
+
+    return {
+        "min_edge_length": min_edge,
+        "solvers": solvers,
     }

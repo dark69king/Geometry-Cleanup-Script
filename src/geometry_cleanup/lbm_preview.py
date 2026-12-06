@@ -27,12 +27,12 @@ class LBMConfig:
     nx: int = 400
     ny: int = 120
     rho0: float = 100.0
-    tau: float = 0.60
+    tau: float = 0.545
     timesteps: int = 1500
     view: str = "front"
     side_facing: str = "default"
     obstacle_height_fraction: float = 0.30
-    inlet_velocity: float = 0.07
+    inlet_velocity: float = 0.08
     seed: int = 42
     live_plot: bool = False
     save_gif: bool = True
@@ -53,6 +53,7 @@ class LBMResult:
     view: str
     output_image: Path | None = None
     output_gif: Path | None = None
+    pressure: np.ndarray | None = None
 
 
 def _orient_silhouette_for_flow(sil: np.ndarray, side_facing: str) -> np.ndarray:
@@ -173,6 +174,8 @@ def run_lbm_2d(
     config: LBMConfig | None = None,
     frames_out: list[tuple[int, np.ndarray]] | None = None,
     capture_interval: int = 0,
+    pressure_frames_out: list[tuple[int, np.ndarray]] | None = None,
+    fields_out: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run D2Q9 Lattice Boltzmann flow around a 2D boolean obstacle mask."""
     cfg = config or LBMConfig()
@@ -181,14 +184,15 @@ def run_lbm_2d(
     rng = np.random.default_rng(cfg.seed)
     u0 = cfg.inlet_velocity
     ux_init = np.full((ny, nx), u0, dtype=np.float64)
-    uy_init = 0.002 * rng.standard_normal((ny, nx))
+    uy_init = 0.004 * rng.standard_normal((ny, nx))
     f = _equilibrium(cfg.rho0, ux_init, uy_init)
 
-    # Precompute steady inlet equilibrium (with slight y-asymmetry to trigger shedding)
+    # Precompute steady inlet equilibrium (with slight y-asymmetry to trigger wake eddy shedding)
     y_coords = np.linspace(0.0, 2.0 * np.pi, ny)
-    inlet_uy = 0.001 * np.sin(y_coords)
+    inlet_uy = 0.002 * np.sin(y_coords)
     inlet_feq = _equilibrium(cfg.rho0, np.full(ny, u0), inlet_uy)
 
+    rho = np.full((ny, nx), cfg.rho0, dtype=np.float64)
     ux = np.zeros((ny, nx), dtype=np.float64)
     uy = np.zeros((ny, nx), dtype=np.float64)
 
@@ -224,20 +228,31 @@ def run_lbm_2d(
         f += -(1.0 / cfg.tau) * (f - feq)
         f[obstacle_mask, :] = bndry_f
 
-        if frames_out is not None and capture_interval > 0 and (
+        if capture_interval > 0 and (
             step == 1 or step % capture_interval == 0 or step == cfg.timesteps
         ):
-            ux_snap = ux.copy()
-            uy_snap = uy.copy()
-            ux_snap[obstacle_mask] = 0.0
-            uy_snap[obstacle_mask] = 0.0
-            frames_out.append((step, _compute_vorticity(ux_snap, uy_snap, obstacle_mask)))
+            if frames_out is not None:
+                ux_snap = ux.copy()
+                uy_snap = uy.copy()
+                ux_snap[obstacle_mask] = 0.0
+                uy_snap[obstacle_mask] = 0.0
+                frames_out.append((step, _compute_vorticity(ux_snap, uy_snap, obstacle_mask)))
+            if pressure_frames_out is not None:
+                dp_snap = (rho - cfg.rho0) / 3.0
+                dp_snap[obstacle_mask] = np.nan
+                pressure_frames_out.append((step, dp_snap))
 
     ux[obstacle_mask] = 0.0
     uy[obstacle_mask] = 0.0
     vorticity = _compute_vorticity(ux, uy, obstacle_mask)
     speed = np.sqrt(ux**2 + uy**2)
     speed[obstacle_mask] = 0.0
+    if fields_out is not None:
+        dp = (rho - cfg.rho0) / 3.0
+        dp[obstacle_mask] = np.nan
+        fields_out["pressure"] = dp
+        fields_out["ux"] = ux.copy()
+        fields_out["uy"] = uy.copy()
     return vorticity, speed
 
 
@@ -248,7 +263,7 @@ def save_lbm_preview(
     title: str | None = None,
     output_gif: str | Path | None = None,
 ) -> LBMResult:
-    """Project a 3D mesh's upright view, run 2D LBM, and save PNG + timelapse GIF."""
+    """Project a 3D mesh's upright view, run 2D LBM, and save Pressure+Eddy PNG + GIF."""
     cfg = config or LBMConfig()
     if not cfg.live_plot:
         import matplotlib
@@ -266,33 +281,74 @@ def save_lbm_preview(
         side_facing=cfg.side_facing,
     )
     frames: list[tuple[int, np.ndarray]] = []
+    p_frames: list[tuple[int, np.ndarray]] = []
+    fields: dict[str, np.ndarray] = {}
     interval = max(1, cfg.gif_frame_interval) if cfg.save_gif else 0
     vorticity, speed = run_lbm_2d(
         mask,
         config=cfg,
         frames_out=frames if cfg.save_gif else None,
         capture_interval=interval,
+        pressure_frames_out=p_frames if cfg.save_gif else None,
+        fields_out=fields,
     )
+    pressure = fields["pressure"]
+    ux = fields["ux"]
+    uy = fields["uy"]
 
     out_path = Path(output_image)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    fig, ax = plt.subplots(figsize=(8, 3), dpi=180)
-    masked_vort = np.ma.array(vorticity, mask=mask)
+    fig, (ax_p, ax_v) = plt.subplots(2, 1, figsize=(8.5, 5.2), dpi=180, sharex=True)
+
+    # Top panel: High (red) & Low (blue) Pressure Deviation Zones
+    valid_p = np.abs(pressure[~mask])
+    p_lim = float(np.nanpercentile(valid_p, 98.5)) if valid_p.size else 0.05
+    p_lim = max(p_lim, 1e-4)
+    p_im = ax_p.imshow(
+        np.ma.array(pressure, mask=mask), cmap="RdBu_r", vmin=-p_lim, vmax=p_lim, origin="lower"
+    )
+    ax_p.imshow(np.where(mask, 0.22, np.nan), cmap="gray", vmin=0, vmax=1, origin="lower")
+    ax_p.set_aspect("equal")
+    ax_p.set_xticks([])
+    ax_p.set_yticks([])
+    ax_p.set_ylabel("Pressure Δp\n(Low ← → High)", fontsize=8)
+    cbar_p = fig.colorbar(p_im, ax=ax_p, fraction=0.02, pad=0.02)
+    cbar_p.ax.tick_params(labelsize=7)
+
+    # Bottom panel: Wake Eddies (Vorticity) + Streamlines
     valid_vort = np.abs(vorticity[~mask])
     v_lim = float(np.nanpercentile(valid_vort, 98.5)) if valid_vort.size else 0.02
     v_lim = max(v_lim, 1e-4)
-    vort_im = ax.imshow(masked_vort, cmap="bwr", vmin=-v_lim, vmax=v_lim, origin="lower")
-    ax.imshow(np.where(mask, 0.25, np.nan), cmap="gray", vmin=0, vmax=1, origin="lower")
-    ax.set_aspect("equal")
-    ax.set_xticks([])
-    ax.set_yticks([])
+    vort_im = ax_v.imshow(
+        np.ma.array(vorticity, mask=mask), cmap="bwr", vmin=-v_lim, vmax=v_lim, origin="lower"
+    )
+    ax_v.imshow(np.where(mask, 0.22, np.nan), cmap="gray", vmin=0, vmax=1, origin="lower")
+    gx = np.arange(cfg.nx)
+    gy = np.arange(cfg.ny)
+    ax_v.streamplot(
+        gx,
+        gy,
+        ux,
+        uy,
+        color=(0.15, 0.15, 0.15, 0.45),
+        linewidth=0.6,
+        density=1.1,
+        arrowsize=0.6,
+    )
+    ax_v.set_aspect("equal")
+    ax_v.set_xticks([])
+    ax_v.set_yticks([])
+    ax_v.set_ylabel("Wake Eddies\n(Vorticity + Flow)", fontsize=8)
+    cbar_v = fig.colorbar(vort_im, ax=ax_v, fraction=0.02, pad=0.02)
+    cbar_v.ax.tick_params(labelsize=7)
+
     base_title = title or (
         f"2D LBM Flow Preview ({cfg.view.title()} Upright View, {cfg.timesteps} steps)"
     )
-    title_obj = ax.set_title(base_title, fontsize=10)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=240)
+    title_obj = fig.suptitle(base_title, fontsize=10, y=0.98)
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(out_path, dpi=220)
     if cfg.live_plot:
         plt.show()
 
@@ -304,8 +360,15 @@ def save_lbm_preview(
             else out_path.with_name(f"{out_path.stem}_timelapse.gif")
         )
         gif_path.parent.mkdir(parents=True, exist_ok=True)
+        # Remove static streamlines before animating frames quickly
+        for coll in list(ax_v.collections):
+            coll.remove()
+        for patch in list(ax_v.patches):
+            patch.remove()
+
         pil_frames: list[Image.Image] = []
-        for step_num, frame_vort in frames:
+        for (step_num, frame_vort), (_, frame_p) in zip(frames, p_frames, strict=True):
+            p_im.set_data(np.ma.array(frame_p, mask=mask))
             vort_im.set_data(np.ma.array(frame_vort, mask=mask))
             title_obj.set_text(f"{base_title} [step {step_num}/{cfg.timesteps}]")
             fig.canvas.draw()
@@ -333,4 +396,5 @@ def save_lbm_preview(
         view=cfg.view,
         output_image=out_path,
         output_gif=gif_path,
+        pressure=pressure,
     )

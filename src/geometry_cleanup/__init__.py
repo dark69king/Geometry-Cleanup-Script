@@ -3,6 +3,7 @@
 from geometry_cleanup.cfd import (
     UNIT_SCALES,
     align_to_cfd_ground,
+    build_compatibility_report,
     characterize_cfd,
     compute_frontal_area,
     detect_unit,
@@ -18,6 +19,13 @@ from geometry_cleanup.lbm_preview import (
     save_lbm_preview,
 )
 from geometry_cleanup.repair import CleanupConfig, CleanupResult, cleanup_mesh
+from geometry_cleanup.report_pdf import generate_pdf_report
+from geometry_cleanup.supersonic_preview import (
+    SupersonicConfig,
+    SupersonicResult,
+    run_supersonic_euler_2d,
+    save_supersonic_preview,
+)
 from geometry_cleanup.tui import GeometryCleanupTUI, run_tui
 
 __all__ = [
@@ -28,19 +36,25 @@ __all__ = [
     "LBMConfig",
     "LBMResult",
     "MeshReport",
+    "SupersonicConfig",
+    "SupersonicResult",
     "align_to_cfd_ground",
+    "build_compatibility_report",
     "characterize_cfd",
     "cleanup_mesh",
     "compute_frontal_area",
     "detect_unit",
+    "generate_pdf_report",
     "inspect_mesh",
     "load_mesh",
     "mesh_to_upright_mask",
     "recommended_domain_box",
     "run_lbm_2d",
+    "run_supersonic_euler_2d",
     "run_tui",
     "save_lbm_preview",
     "save_mesh",
+    "save_supersonic_preview",
 ]
 
 __version__ = "0.1.0"

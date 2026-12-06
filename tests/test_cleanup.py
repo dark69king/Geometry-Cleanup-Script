@@ -12,13 +12,17 @@ from geometry_cleanup import (
     CleanupConfig,
     GeometryCleanupTUI,
     LBMConfig,
+    SupersonicConfig,
+    build_compatibility_report,
     characterize_cfd,
     cleanup_mesh,
     compute_frontal_area,
     detect_unit,
+    generate_pdf_report,
     inspect_mesh,
     mesh_to_upright_mask,
     save_lbm_preview,
+    save_supersonic_preview,
 )
 from geometry_cleanup.cli import main
 
@@ -250,4 +254,97 @@ def test_lbm_side_view_facing_orientation() -> None:
         mask_right[:, mid_r : cols_right[-1] + 1].sum()
         < mask_right[:, cols_right[0] : mid_r].sum()
     )
+
+
+def test_supersonic_shock_preview(tmp_path: Path, capsys) -> None:
+    cone = trimesh.creation.cone(radius=0.35, height=1.0, sections=24)
+    rot = trimesh.transformations.rotation_matrix(np.pi / 2.0, [0.0, 1.0, 0.0])
+    cone.apply_transform(rot)
+
+    out_png = tmp_path / "shock_preview.png"
+    res = save_supersonic_preview(
+        cone,
+        out_png,
+        config=SupersonicConfig(
+            nx=120,
+            ny=60,
+            mach=2.0,
+            timesteps=60,
+            view="side",
+            side_facing="left",
+            live_plot=False,
+            gif_frame_interval=20,
+        ),
+    )
+    assert out_png.exists() and out_png.stat().st_size > 0
+    assert res.output_gif is not None and res.output_gif.exists()
+    assert np.isfinite(res.schlieren[~res.obstacle_mask]).all()
+    assert float(np.nanmax(res.mach_field)) >= 1.5
+
+    input_stl = tmp_path / "cone.stl"
+    cli_png = tmp_path / "cli_shock.png"
+    cone.export(input_stl)
+    assert (
+        main(
+            [
+                "shock-preview",
+                str(input_stl),
+                str(cli_png),
+                "--nx",
+                "100",
+                "--ny",
+                "50",
+                "--mach",
+                "2.2",
+                "--timesteps",
+                "40",
+                "--gif-interval",
+                "15",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert cli_png.exists()
+    assert payload["output_gif"] is not None and Path(payload["output_gif"]).exists()
+    assert payload["mach_inlet"] == 2.2
+    assert payload["obstacle_cells"] > 0
+
+
+def test_bento_gui_window_smoke(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from geometry_cleanup.gui import GeometryCleanupWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = GeometryCleanupWindow(base_dir=tmp_path)
+    box = trimesh.creation.box(extents=(10.0, 20.0, 30.0))
+    stl_path = tmp_path / "box.stl"
+    box.export(stl_path)
+
+    report = inspect_mesh(box)
+    metrics = characterize_cfd(box, source_file=stl_path, flow_axis="x")
+    compat = build_compatibility_report(box, report)
+    assert any(s["status"] == "COMPATIBLE" for s in compat["solvers"])
+
+    pdf_out = tmp_path / "box_cfd_report.pdf"
+    generate_pdf_report(pdf_out, "box.stl", report, metrics, compat)
+    assert pdf_out.exists() and pdf_out.stat().st_size > 0
+
+    win._on_model_loaded((stl_path, box, report, metrics, compat))
+
+    assert "box.stl" in win.model_badge.text()
+    assert win.kpi_faces.text() == str(report.face_count)
+    assert win.lbl_orient_preview.pixmap() is not None
+    win._switch_viz_tab(2)
+    assert win.viz_stack.currentIndex() == 2
+    assert "ANSYS Fluent" in win.txt_compat.toPlainText()
+    win._switch_viz_tab(3)
+    assert win.viz_stack.currentIndex() == 3
+    win.close()
+    app.processEvents()
+
+
 

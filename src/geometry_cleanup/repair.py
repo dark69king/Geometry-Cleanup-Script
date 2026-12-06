@@ -153,6 +153,19 @@ def cleanup_mesh(
     if cfg.target_faces and 0 < cfg.target_faces < len(repaired.faces):
         repaired = repaired.simplify_quadric_decimation(face_count=cfg.target_faces)
         steps.append(f"simplify_quadric_decimation(target={cfg.target_faces})")
+        if _remove_bad_faces(repaired, cfg.min_face_area):
+            steps.append("post_decimation_face_prune")
+        if not repaired.is_watertight and len(repaired.faces) > 0:
+            used_post_fix = False
+            if cfg.use_pymeshfix:
+                repaired, used_post_fix = _repair_with_pymeshfix(
+                    repaired, keep_largest_component=cfg.keep_largest_component
+                )
+                if used_post_fix:
+                    steps.append("post_decimation_pymeshfix")
+            if not repaired.is_watertight and cfg.fill_holes:
+                repaired.fill_holes()
+                steps.append("post_decimation_fill_holes")
 
     if cfg.fix_normals and len(repaired.faces) > 0:
         trimesh.repair.fix_winding(repaired)

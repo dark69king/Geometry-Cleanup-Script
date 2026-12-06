@@ -7,11 +7,14 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
+import numpy as np
+
 from geometry_cleanup.cfd import UNIT_SCALES, characterize_cfd
 from geometry_cleanup.diagnostics import MeshReport, inspect_mesh
 from geometry_cleanup.io import load_mesh, save_mesh
 from geometry_cleanup.lbm_preview import LBMConfig, save_lbm_preview
 from geometry_cleanup.repair import CleanupConfig, cleanup_mesh
+from geometry_cleanup.supersonic_preview import SupersonicConfig, save_supersonic_preview
 from geometry_cleanup.tui import run_tui
 
 
@@ -143,6 +146,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Workspace directory to scan for models/ and data/ (default: current directory).",
     )
 
+    gui_cmd = subparsers.add_parser(
+        "gui",
+        help="Launch the Bento-Box PySide6 desktop GUI window.",
+    )
+    gui_cmd.add_argument(
+        "--dir",
+        default=None,
+        help="Workspace directory to open in the GUI (default: current directory).",
+    )
+
     flow_cmd = subparsers.add_parser(
         "flow-preview",
         help="Generate a 2D Lattice Boltzmann flow-field preview from the upright view.",
@@ -191,6 +204,66 @@ def build_parser() -> argparse.ArgumentParser:
     flow_cmd.add_argument("--live", action="store_true", help="Display matplotlib window.")
     flow_cmd.add_argument("--json", action="store_true", help="Print preview metadata as JSON.")
 
+    shock_cmd = subparsers.add_parser(
+        "shock-preview",
+        help="Generate a 2D Compressible Euler supersonic shock-wave preview (Mach > 1).",
+    )
+    shock_cmd.add_argument("input", help="Path to input 3D mesh (STL, OBJ, PLY, OFF).")
+    shock_cmd.add_argument(
+        "output",
+        nargs="?",
+        default=None,
+        help="Output PNG path (default: post_processing/<input_stem>_<view>_shock_preview.png).",
+    )
+    shock_cmd.add_argument(
+        "--view",
+        choices=["front", "side"],
+        default="side",
+        help="Upright projection plane: 'front' (Y-Z) or 'side' (X-Z) (default: side).",
+    )
+    shock_cmd.add_argument(
+        "--facing",
+        choices=["default", "left", "right", "flip"],
+        default="left",
+        help=(
+            "For side view, orient model relative to flow: "
+            "'default', 'left' (into flow), 'right' (with flow), or 'flip'."
+        ),
+    )
+    shock_cmd.add_argument(
+        "--mach",
+        type=float,
+        default=2.0,
+        help="Freestream Mach number (default: 2.0).",
+    )
+    shock_cmd.add_argument(
+        "--field",
+        choices=["schlieren", "mach"],
+        default="schlieren",
+        help="Visualization field: 'schlieren' (|grad(rho)|) or 'mach' (default: schlieren).",
+    )
+    shock_cmd.add_argument(
+        "--timesteps",
+        type=int,
+        default=600,
+        help="Number of Euler timesteps (default: 600).",
+    )
+    shock_cmd.add_argument("--nx", type=int, default=400, help="Grid width (default: 400).")
+    shock_cmd.add_argument("--ny", type=int, default=160, help="Grid height (default: 160).")
+    shock_cmd.add_argument(
+        "--gif-interval",
+        type=int,
+        default=15,
+        help="Timestep interval between timelapse GIF frames (default: 15).",
+    )
+    shock_cmd.add_argument(
+        "--no-gif",
+        action="store_true",
+        help="Skip saving the timelapse GIF.",
+    )
+    shock_cmd.add_argument("--live", action="store_true", help="Display matplotlib window.")
+    shock_cmd.add_argument("--json", action="store_true", help="Print preview metadata as JSON.")
+
     return parser
 
 
@@ -204,6 +277,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command in ("tui", "interactive"):
         base_dir = Path(args.dir) if getattr(args, "dir", None) else None
         return run_tui(base_dir=base_dir)
+    if args.command == "gui":
+        from geometry_cleanup.gui import run_gui
+
+        base_dir = Path(args.dir) if getattr(args, "dir", None) else None
+        return run_gui(base_dir=base_dir)
 
     if args.command == "inspect":
         mesh = load_mesh(args.input)
@@ -320,6 +398,62 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Saved 2D LBM flow preview to: {lbm_res.output_image}")
             if lbm_res.output_gif:
                 print(f"Saved 2D LBM timelapse GIF to: {lbm_res.output_gif}")
+        return 0
+
+    if args.command == "shock-preview":
+        input_path = Path(args.input)
+        post_dir = Path("post_processing")
+        output_png = (
+            Path(args.output)
+            if args.output
+            else post_dir / f"{input_path.stem}_{args.view}_mach{args.mach:.1f}_shock.png"
+        )
+        output_gif = output_png.with_name(f"{output_png.stem}_timelapse.gif")
+        mesh = load_mesh(input_path)
+        cfg = SupersonicConfig(
+            nx=args.nx,
+            ny=args.ny,
+            mach=args.mach,
+            timesteps=args.timesteps,
+            view=args.view,
+            side_facing=args.facing,
+            field=args.field,
+            live_plot=args.live,
+            save_gif=not args.no_gif,
+            gif_frame_interval=max(1, args.gif_interval),
+        )
+        shock_res = save_supersonic_preview(
+            mesh,
+            output_png,
+            config=cfg,
+            title=(
+                f"{input_path.name} — {args.view.title()} Mach {args.mach:.2f} "
+                f"({args.field.title()})"
+            ),
+            output_gif=output_gif,
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "output_image": str(shock_res.output_image),
+                        "output_gif": str(shock_res.output_gif) if shock_res.output_gif else None,
+                        "view": shock_res.view,
+                        "side_facing": args.facing,
+                        "mach_inlet": shock_res.mach_inlet,
+                        "field": args.field,
+                        "grid": [shock_res.nx, shock_res.ny],
+                        "timesteps": shock_res.timesteps,
+                        "obstacle_cells": int(shock_res.obstacle_mask.sum()),
+                        "max_mach": float(np.nanmax(shock_res.mach_field)),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(f"Saved 2D supersonic shock preview to: {shock_res.output_image}")
+            if shock_res.output_gif:
+                print(f"Saved 2D supersonic timelapse GIF to: {shock_res.output_gif}")
         return 0
 
     return 1

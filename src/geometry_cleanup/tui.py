@@ -18,6 +18,7 @@ from geometry_cleanup.diagnostics import MeshReport, inspect_mesh
 from geometry_cleanup.io import load_mesh, save_mesh
 from geometry_cleanup.lbm_preview import LBMConfig, save_lbm_preview
 from geometry_cleanup.repair import CleanupConfig, CleanupResult, cleanup_mesh
+from geometry_cleanup.supersonic_preview import SupersonicConfig, save_supersonic_preview
 
 SUPPORTED_EXTENSIONS = {".stl", ".obj", ".ply", ".off"}
 
@@ -117,6 +118,7 @@ class GeometryCleanupTUI:
         table.add_row("[5]", "Batch Clean All Raw Models in models/")
         table.add_row("[6]", "3D Viewport Preview (PyVista)")
         table.add_row("[7]", "2D Flow Field Preview & Timelapse GIF (LBM Upright View)")
+        table.add_row("[8]", "2D Supersonic Shock Preview & GIF (Compressible Euler, Mach > 1)")
         table.add_row("[0]", "Exit")
         self.console.print(table)
 
@@ -478,12 +480,82 @@ class GeometryCleanupTUI:
             f"max speed: {float(res.speed.max()):.4f})"
         )
 
+    def shock_preview_2d(self) -> None:
+        """Run a 2D Compressible Euler supersonic shock preview and save PNG + GIF."""
+        if self.active_mesh is None or self.active_path is None:
+            self.console.print("[yellow]No model loaded. Import a model first.[/yellow]")
+            return
+
+        view = self._ask("Upright view [front / side] (default side): ", "side").lower()
+        if view not in {"front", "side"}:
+            view = "side"
+
+        side_facing = "left"
+        if view == "side":
+            raw_facing = self._ask(
+                "Side facing [default / left (into flow) / right (with flow) / flip] "
+                "(default left): ",
+                "left",
+            ).lower()
+            if raw_facing in {"default", "left", "right", "flip"}:
+                side_facing = raw_facing
+
+        raw_mach = self._ask("Freestream Mach number (default 2.0): ", "2.0")
+        try:
+            mach = max(0.5, float(raw_mach))
+        except ValueError:
+            mach = 2.0
+
+        field = self._ask("Field [schlieren / mach] (default schlieren): ", "schlieren").lower()
+        if field not in {"schlieren", "mach"}:
+            field = "schlieren"
+
+        raw_steps = self._ask("Euler timesteps (default 600): ", "600")
+        timesteps = int(raw_steps) if raw_steps.isdigit() and int(raw_steps) > 0 else 600
+        raw_interval = self._ask(
+            "Timelapse GIF frame interval (default 15, 1=every step): ", "15"
+        )
+        gif_interval = (
+            int(raw_interval) if raw_interval.isdigit() and int(raw_interval) > 0 else 15
+        )
+
+        post_dir = self.base_dir / "post_processing"
+        post_dir.mkdir(parents=True, exist_ok=True)
+        out_png = post_dir / f"{self.active_path.stem}_{view}_mach{mach:.1f}_shock.png"
+        out_gif = post_dir / f"{self.active_path.stem}_{view}_mach{mach:.1f}_shock_timelapse.gif"
+
+        cfg = SupersonicConfig(
+            view=view,
+            side_facing=side_facing,
+            mach=mach,
+            field=field,
+            timesteps=timesteps,
+            live_plot=False,
+            save_gif=True,
+            gif_frame_interval=gif_interval,
+        )
+        with self.console.status(
+            f"Running 2D Supersonic Euler (Mach {mach:.2f}, {timesteps} steps, {view} view)..."
+        ):
+            res = save_supersonic_preview(
+                self.active_mesh,
+                out_png,
+                config=cfg,
+                title=f"{self.active_path.name} — {view.title()} Mach {mach:.2f} ({field.title()})",
+                output_gif=out_gif,
+            )
+        self.console.print(
+            f"[green]Saved 2D shock preview:[/green] {res.output_image}\n"
+            f"[green]Saved shock timelapse GIF:[/green] {res.output_gif} "
+            f"(obstacle cells: {int(res.obstacle_mask.sum()):,})"
+        )
+
     def run(self) -> int:
         """Run the interactive terminal loop."""
         while True:
             self._render_header()
             self._render_menu()
-            choice = self._ask("Select action [0-7]: ", "0")
+            choice = self._ask("Select action [0-8]: ", "0")
 
             if choice == "0":
                 self.console.print("[dim]Exiting Geometry Cleanup Studio.[/dim]")
@@ -502,6 +574,8 @@ class GeometryCleanupTUI:
                 self.preview_3d()
             elif choice == "7":
                 self.flow_preview_2d()
+            elif choice == "8":
+                self.shock_preview_2d()
             else:
                 self.console.print(f"[red]Unknown option '{choice}'.[/red]")
 

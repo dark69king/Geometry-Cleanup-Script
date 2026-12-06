@@ -30,11 +30,17 @@ dependencies = [
   "numpy>=1.26.0",
   "pymeshfix>=0.16.0",
   "rich>=13.0.0",
+  "scikit-image>=0.22.0",
   "scipy>=1.11.0",
   "trimesh>=4.0.0",
 ]
 
 [project.optional-dependencies]
+gui = [
+  "PySide6>=6.7.0",
+  "pyvista>=0.43.0",
+  "pyvistaqt>=0.11.0",
+]
 pyansys = [
   "pyansys>=2026.1.0",
 ]
