@@ -13,13 +13,26 @@ Code-based 3D model correction, watertight surface repair, and CFD/FEA character
   - Optional stray-shell removal (`--keep-largest`)
   - Winding and outward normal correction
   - Optional CFD ground alignment (`--center-ground`: centers X/Y at origin and rests min Z on `Z = 0`)
-- **CFD Characterization**: Computes exact voxel-silhouette frontal projected area along `x`, `y`, or `z`, characteristic length, and recommended external aerodynamics domain bounds (`<stem>_cfd_metrics.json`).
-- **2D LBM Flow Preview & Timelapse (`flow-preview`)**:
+- **CFD Characterization & Commercial Solver Compatibility**: Computes exact voxel-silhouette frontal projected area along `x`, `y`, or `z`, characteristic length, recommended external aerodynamics domain bounds (`<stem>_cfd_metrics.json`), and evaluates compatibility against **ANSYS Fluent/CFX (Meshing 2019+)**, **ANSYS Discovery/SpaceClaim**, **SOLIDWORKS Flow Simulation**, **Siemens STAR-CCM+**, and **OpenFOAM**.
+- **2D Subsonic LBM Flow Preview & Timelapse (`flow-preview`)**:
   - Projects the repaired 3D model's upright view (`front` Y–Z or `side` X–Z) onto a 2D D2Q9 Lattice Boltzmann grid
   - Geometry-aware side-view orientation (`--facing default|left|right|flip`) to point the model's leading edge into or with the flow
-  - Saves both the final vorticity PNG and an animated simulation timelapse GIF (`--gif-interval`, `--no-gif`) into `post_processing/`
-- **Interactive Mode (`tui` / `interactive`)**: Rich terminal studio for importing models, inspecting diagnostics & CFD metrics, configuring and running cleanup, viewing saved `*_cfd_metrics.json` reports, batch cleaning `models/`, launching a 3D PyVista viewport, and generating 2D LBM flow previews + timelapse GIFs.
+  - Generates a 2-panel **Pressure $\Delta p$ (High/Low zones)** + **Wake Eddies (Vorticity + Streamlines)** PNG and animated timelapse GIF into `post_processing/`
+- **2D Supersonic Shock-Wave Preview (`shock-preview`)**:
+  - 2D Compressible Euler finite-volume solver (Rusanov flux + 2nd-order MUSCL TVD limiter, $\gamma = 1.4$) for $Ma > 1$
+  - Captures body-specific **bow shocks**, **Prandtl–Meyer expansion fans**, and **tail shocks** as **Numerical Schlieren (`|∇ρ|`)** or **Mach** PNG + timelapse GIF
+- **Liquid-Glass Bento Desktop GUI (`gui`) & Rich TUI (`tui` / `interactive`)**:
+  - Standalone **PySide6 + PyVistaQt** Bento Grid Liquid-Glass desktop window with flowing atmospheric gradients, embedded 3D viewport, live 2D orientation preview, mini incompatibility alerts, background worker threads, and 1-click **PDF Engineering Report** export (`post_processing/<stem>_cfd_report.pdf`).
 
+### Simulation Previews
+
+#### Supersonic Euler (Mach 2.0 — Numerical Schlieren `|∇ρ|`)
+![2D Supersonic Mach 2.0 Schlieren](docs/assets/bat_side_mach2.0_shock.png)
+
+#### Subsonic LBM (High/Low Pressure Zones & Wake Eddies + Streamlines)
+![2D Subsonic LBM Pressure and Wake Eddies](docs/assets/bat_side_lbm_preview.png)
+
+#### Side-View Vorticity Timelapse
 ![2D LBM Side-View Flow Timelapse](docs/assets/bat_side_lbm_timelapse.gif)
 
 ## Prerequisites
@@ -38,15 +51,20 @@ py -3.13 -m venv .venv
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
 
-# Optional: install full PyAnsys suite and additional CFD/FEA meshing backends
+# Optional: install Liquid-Glass Desktop GUI, PyAnsys suite, and CFD/FEA backends
+pip install -e ".[gui]"
 pip install -e ".[pyansys,fea-cfd]"
 ```
 
 ## Usage
 
-### Interactive Guided Cleanup
+### Launch Liquid-Glass Desktop GUI or Interactive TUI
 
 ```powershell
+# Desktop Bento-Grid Liquid-Glass GUI (PySide6 + PyVistaQt)
+geometry-cleanup gui
+
+# Interactive Rich Terminal UI
 geometry-cleanup interactive
 ```
 
@@ -75,6 +93,16 @@ geometry-cleanup flow-preview path\to\clean_model.stl --view side --facing left 
 
 # Custom grid / skip GIF / JSON metadata
 geometry-cleanup flow-preview path\to\clean_model.stl --nx 400 --ny 120 --no-gif --json
+```
+
+### 2D Supersonic Shock-Wave Preview (Compressible Euler, Mach > 1)
+
+```powershell
+# Side view facing into Mach 2.0 flow (Numerical Schlieren PNG + timelapse GIF)
+geometry-cleanup shock-preview path\to\clean_model.stl --view side --facing left --mach 2.0
+
+# Mach number field at Mach 3.0
+geometry-cleanup shock-preview path\to\clean_model.stl --view front --mach 3.0 --field mach --timesteps 800
 ```
 
 ### Python API
@@ -112,7 +140,9 @@ pytest
 .
 ├── docs/
 │   ├── assets/
-│   │   └── bat_side_lbm_timelapse.gif
+│   │   ├── bat_side_lbm_preview.png
+│   │   ├── bat_side_lbm_timelapse.gif
+│   │   └── bat_side_mach2.0_shock.png
 │   └── ci-workflow.yml
 ├── post_processing/
 │   └── .gitkeep
@@ -121,9 +151,12 @@ pytest
 │   ├── cfd.py
 │   ├── cli.py
 │   ├── diagnostics.py
+│   ├── gui.py
 │   ├── io.py
 │   ├── lbm_preview.py
 │   ├── repair.py
+│   ├── report_pdf.py
+│   ├── supersonic_preview.py
 │   └── tui.py
 ├── tests/
 │   └── test_cleanup.py
