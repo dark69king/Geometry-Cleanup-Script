@@ -17,7 +17,6 @@ from geometry_cleanup.lbm_preview import (
     _equilibrium,
 )
 from geometry_cleanup.supersonic_preview import (
-    _apply_obstacle_bc,
     _compute_schlieren,
     _cons_to_prim,
     _minmod,
@@ -68,6 +67,7 @@ class AirfoilSimResult:
     field_2d: np.ndarray | None = None
     pressure_2d: np.ndarray | None = None
     obstacle_mask: np.ndarray | None = None
+    chord_cells: int = 260
     frames_2d: list[tuple[int, np.ndarray]] = field(default_factory=list)
     output_image: Path | None = None
     output_gif: Path | None = None
@@ -221,6 +221,7 @@ def run_airfoil_simulation(
         cd_ref=cd_ref,
         ref_label=ref_label,
         obstacle_mask=mask,
+        chord_cells=cfg.chord_cells,
     )
 
     if cfg.regime == "supersonic":
@@ -328,6 +329,73 @@ def _run_airfoil_subsonic(
     res.cd_final = res.cd_history[-1]
 
 
+def _build_ghost_reflection_data(
+    mask: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute smooth outward normals and fluid image coordinates for ghost-cell slip BCs."""
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
+
+    # Signed distance: positive in fluid, negative inside solid
+    dist_out = distance_transform_edt(~mask)
+    dist_in = distance_transform_edt(mask)
+    signed_dist = dist_out - dist_in
+    # Smooth slightly to remove pixel-staircase normal kinks
+    smooth_phi = gaussian_filter(signed_dist, sigma=1.2)
+    gy, gx = np.gradient(smooth_phi)
+    norm = np.maximum(np.hypot(gx, gy), 1e-9)
+    nx_field = gx / norm
+    ny_field = gy / norm
+
+    ghost_band = mask & (dist_in <= 2.6)
+    g_y, g_x = np.where(ghost_band)
+    d_vals = dist_in[g_y, g_x] + 0.65
+    n_x = nx_field[g_y, g_x]
+    n_y = ny_field[g_y, g_x]
+    # Image point mirrored into the fluid along smooth outward normal
+    img_x = np.clip(g_x + 1.6 * d_vals * n_x, 0.0, mask.shape[1] - 1.0)
+    img_y = np.clip(g_y + 1.6 * d_vals * n_y, 0.0, mask.shape[0] - 1.0)
+    return g_y, g_x, img_y, img_x, n_x, n_y
+
+
+def _apply_smooth_ghost_bc(
+    u: np.ndarray,
+    mask: np.ndarray,
+    ghost_data: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    gamma: float,
+    rho_inf: float,
+    p_inf: float,
+) -> None:
+    """Enforce smooth slip-wall reflection on immersed ghost cells along continuous normals."""
+    from scipy.ndimage import map_coordinates
+
+    g_y, g_x, img_y, img_x, n_x, n_y = ghost_data
+    # Deep interior solid cells stay at ambient rest
+    u[mask, 0] = rho_inf
+    u[mask, 1] = 0.0
+    u[mask, 2] = 0.0
+    u[mask, 3] = p_inf / (gamma - 1.0)
+
+    if g_y.size == 0:
+        return
+
+    rho, vx, vy, p = _cons_to_prim(u, gamma)
+    coords = [img_y, img_x]
+    rho_i = np.maximum(map_coordinates(rho, coords, order=1, mode="nearest"), 1e-6)
+    vx_i = map_coordinates(vx, coords, order=1, mode="nearest")
+    vy_i = map_coordinates(vy, coords, order=1, mode="nearest")
+    p_i = np.maximum(map_coordinates(p, coords, order=1, mode="nearest"), 1e-6)
+
+    # Reflect normal velocity component; preserve tangential slip velocity
+    vn = vx_i * n_x + vy_i * n_y
+    vx_g = vx_i - 2.0 * vn * n_x
+    vy_g = vy_i - 2.0 * vn * n_y
+
+    u[g_y, g_x, 0] = rho_i
+    u[g_y, g_x, 1] = rho_i * vx_g
+    u[g_y, g_x, 2] = rho_i * vy_g
+    u[g_y, g_x, 3] = p_i / (gamma - 1.0) + 0.5 * rho_i * (vx_g**2 + vy_g**2)
+
+
 def _run_airfoil_supersonic(
     mask: np.ndarray,
     poly_px: np.ndarray,
@@ -347,12 +415,8 @@ def _run_airfoil_supersonic(
     )
     u = np.empty((ny, nx, 4), dtype=np.float64)
     u[:, :, :] = u_inf
-    _apply_obstacle_bc(u, mask, gamma)
-
-    solid_left = mask[:, :-1] & (~mask[:, 1:])
-    solid_right = (~mask[:, :-1]) & mask[:, 1:]
-    solid_below = mask[:-1, :] & (~mask[1:, :])
-    solid_above = (~mask[:-1, :]) & mask[1:, :]
+    ghost_data = _build_ghost_reflection_data(mask)
+    _apply_smooth_ghost_bc(u, mask, ghost_data, gamma, rho_inf, p_inf)
 
     prev_rho = np.full((ny, nx), rho_inf, dtype=np.float64)
     interval = max(1, cfg.monitor_interval)
@@ -366,43 +430,15 @@ def _run_airfoil_supersonic(
         du_x = np.diff(u, axis=1)
         slope_x = np.zeros_like(u)
         slope_x[:, 1:-1, :] = _minmod(du_x[:, :-1, :], du_x[:, 1:, :])
-        slope_x[mask, :] = 0.0
-        slope_x[:, 1:, :][mask[:, :-1], :] = 0.0
-        slope_x[:, :-1, :][mask[:, 1:], :] = 0.0
-
         ul_x = u[:, :-1, :] + 0.5 * slope_x[:, :-1, :]
         ur_x = u[:, 1:, :] - 0.5 * slope_x[:, 1:, :]
-        if np.any(solid_left):
-            ul_x[solid_left, 0] = ur_x[solid_left, 0]
-            ul_x[solid_left, 1] = -ur_x[solid_left, 1]
-            ul_x[solid_left, 2] = ur_x[solid_left, 2]
-            ul_x[solid_left, 3] = ur_x[solid_left, 3]
-        if np.any(solid_right):
-            ur_x[solid_right, 0] = ul_x[solid_right, 0]
-            ur_x[solid_right, 1] = -ul_x[solid_right, 1]
-            ur_x[solid_right, 2] = ul_x[solid_right, 2]
-            ur_x[solid_right, 3] = ul_x[solid_right, 3]
         fx = _rusanov_flux_x(ul_x, ur_x, gamma)
 
         du_y = np.diff(u, axis=0)
         slope_y = np.zeros_like(u)
         slope_y[1:-1, :, :] = _minmod(du_y[:-1, :, :], du_y[1:, :, :])
-        slope_y[mask, :] = 0.0
-        slope_y[1:, :, :][mask[:-1, :], :] = 0.0
-        slope_y[:-1, :, :][mask[1:, :], :] = 0.0
-
         ub_y = u[:-1, :, :] + 0.5 * slope_y[:-1, :, :]
         ut_y = u[1:, :, :] - 0.5 * slope_y[1:, :, :]
-        if np.any(solid_below):
-            ub_y[solid_below, 0] = ut_y[solid_below, 0]
-            ub_y[solid_below, 1] = ut_y[solid_below, 1]
-            ub_y[solid_below, 2] = -ut_y[solid_below, 2]
-            ub_y[solid_below, 3] = ut_y[solid_below, 3]
-        if np.any(solid_above):
-            ut_y[solid_above, 0] = ub_y[solid_above, 0]
-            ut_y[solid_above, 1] = ub_y[solid_above, 1]
-            ut_y[solid_above, 2] = -ub_y[solid_above, 2]
-            ut_y[solid_above, 3] = ub_y[solid_above, 3]
         fy = _rusanov_flux_y(ub_y, ut_y, gamma)
 
         u[1:-1, 1:-1, :] -= dt * (
@@ -412,7 +448,7 @@ def _run_airfoil_supersonic(
         u[:, -1, :] = u[:, -2, :]
         u[0, :, :] = u[1, :, :]
         u[-1, :, :] = u[-2, :, :]
-        _apply_obstacle_bc(u, mask, gamma)
+        _apply_smooth_ghost_bc(u, mask, ghost_data, gamma, rho_inf, p_inf)
 
         need_monitor = step == 1 or step % interval == 0 or step == cfg.timesteps
         need_gif = gif_interval > 0 and (
@@ -473,17 +509,41 @@ def save_airfoil_flow_image(
     if result.regime == "supersonic":
         vmax = max(float(np.nanpercentile(valid, 99.0)) if valid.size else 0.1, 1e-4)
         im = ax.imshow(
-            np.ma.array(data, mask=mask), cmap="gray_r", vmin=0.0, vmax=vmax, origin="lower"
+            np.ma.array(data, mask=mask),
+            cmap="gray_r",
+            vmin=0.0,
+            vmax=vmax,
+            origin="lower",
+            interpolation="bilinear",
         )
-        ax.imshow(np.where(mask, 0.15, np.nan), cmap="Blues_r", vmin=0, vmax=1, origin="lower")
         subtitle = f"Mach {result.mach:.2f} Numerical Schlieren"
     else:
         v_lim = max(float(np.nanpercentile(np.abs(valid), 98.5)) if valid.size else 0.02, 1e-4)
         im = ax.imshow(
-            np.ma.array(data, mask=mask), cmap="bwr", vmin=-v_lim, vmax=v_lim, origin="lower"
+            np.ma.array(data, mask=mask),
+            cmap="bwr",
+            vmin=-v_lim,
+            vmax=v_lim,
+            origin="lower",
+            interpolation="bilinear",
         )
-        ax.imshow(np.where(mask, 0.22, np.nan), cmap="gray", vmin=0, vmax=1, origin="lower")
         subtitle = "Subsonic LBM Vorticity & Wake"
+
+    poly_px = _airfoil_pixel_polygon(
+        airfoil.coords,
+        nx=mask.shape[1],
+        ny=mask.shape[0],
+        aoa_deg=result.aoa_deg,
+        chord_cells=result.chord_cells,
+    )
+    ax.fill(
+        poly_px[:, 0],
+        poly_px[:, 1],
+        facecolor="#1e3a5f",
+        edgecolor="#0f172a",
+        linewidth=1.2,
+        zorder=5,
+    )
 
     ax.set_aspect("equal")
     ax.set_xticks([])
