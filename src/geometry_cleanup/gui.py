@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -17,13 +18,28 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np
 import trimesh
-from PySide6.QtCore import QObject, QPointF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QObject,
+    QPointF,
+    QPropertyAnimation,
+    QRunnable,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
+    QFont,
+    QFontMetrics,
     QImage,
     QMouseEvent,
     QMovie,
     QPainter,
+    QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
@@ -36,6 +52,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -248,7 +265,198 @@ QScrollArea {
     border: none;
     background-color: transparent;
 }
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 4px 1px 4px 1px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(255, 255, 255, 42);
+    border-radius: 3px;
+    min-height: 28px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(34, 211, 238, 140);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+    height: 0px;
+}
+QScrollBar:horizontal {
+    height: 0px;
+}
 """
+
+
+_WELCOME_MESSAGES = (
+    "welcome",
+    "welcome back",
+    "ready to simulate",
+    "aerodynamics lab",
+    "cfd & fea studio",
+)
+
+
+class _StartupOverlay(QWidget):
+    """Editorial startup overlay: typing-in Arial Black title + fading Arial welcome."""
+
+    completed = Signal()
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self._edge_phase = 0.0
+        self._welcome_alpha = 0.0
+        self._overlay_alpha = 1.0
+        self._running = False
+
+        self._full_title = "geometry\ncleanup studio."
+        self._typed_chars = 0
+        self._welcome_text = random.choice(_WELCOME_MESSAGES)  # noqa: S311
+
+        # Left heavy title: Arial Black, tight tracking (-50)
+        self._title_font = QFont("Arial Black", 48)
+        self._title_font.setWeight(QFont.Weight.Black)
+        self._title_font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 93.0)
+
+        # Right welcome text: Gotham Light (Spotify font), tight tracking
+        self._welcome_font = QFont("Gotham Light", 19)
+        self._welcome_font.setStyleHint(QFont.StyleHint.SansSerif)
+        self._welcome_font.setWeight(QFont.Weight.Light)
+        self._welcome_font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 95.0)
+
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setInterval(30)
+        self._edge_timer.timeout.connect(self._tick_edge)
+
+        self._type_timer = QTimer(self)
+        self._type_timer.setInterval(62)
+        self._type_timer.timeout.connect(self._tick_type)
+
+        self._fade_in_anim: QPropertyAnimation | None = None
+        self._fade_out_anim: QPropertyAnimation | None = None
+
+    def _get_welcome_alpha(self) -> float:
+        return self._welcome_alpha
+
+    def _set_welcome_alpha(self, val: float) -> None:
+        self._welcome_alpha = float(val)
+        self.update()
+
+    welcomeAlpha = Property(float, _get_welcome_alpha, _set_welcome_alpha)  # noqa: N815
+
+    def _get_overlay_alpha(self) -> float:
+        return self._overlay_alpha
+
+    def _set_overlay_alpha(self, val: float) -> None:
+        self._overlay_alpha = float(val)
+        self.update()
+
+    overlayAlpha = Property(float, _get_overlay_alpha, _set_overlay_alpha)  # noqa: N815
+
+    def _tick_edge(self) -> None:
+        self._edge_phase += 0.045
+        self.update()
+
+    def _tick_type(self) -> None:
+        if self._typed_chars < len(self._full_title):
+            self._typed_chars += 1
+            self.update()
+            return
+        self._type_timer.stop()
+        # Fade in right-hand welcome text once typing finishes
+        anim_in = QPropertyAnimation(self, b"welcomeAlpha", self)
+        anim_in.setDuration(850)
+        anim_in.setStartValue(0.0)
+        anim_in.setEndValue(1.0)
+        anim_in.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim_in.finished.connect(lambda: QTimer.singleShot(750, self._fade_out))
+        self._fade_in_anim = anim_in
+        anim_in.start()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        if self._overlay_alpha <= 0.005:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(self._overlay_alpha)
+
+        w, h = float(self.width()), float(self.height())
+        painter.fillRect(self.rect(), QColor("#050607"))
+
+        # Seamless, subtle curved vignette glow around the edges & corners
+        breath = 0.5 + 0.5 * float(np.sin(self._edge_phase))
+        center = QPointF(w * 0.5, h * 0.5)
+        radius = float(np.hypot(w * 0.5, h * 0.5))
+
+        vignette = QRadialGradient(center, radius)
+        vignette.setColorAt(0.0, QColor(5, 6, 7, 0))
+        vignette.setColorAt(0.70, QColor(5, 6, 7, 0))
+        vignette.setColorAt(0.89, QColor(24, 96, 112, int(18 + 12 * breath)))
+        vignette.setColorAt(1.0, QColor(160, 100, 48, int(22 + 14 * (1.0 - breath))))
+        painter.fillRect(self.rect(), vignette)
+
+        for inset, width_px, a in ((10.0, 18.0, 12), (4.0, 8.0, 18)):
+            path = QPainterPath()
+            path.addRoundedRect(
+                inset, inset, max(1.0, w - 2 * inset), max(1.0, h - 2 * inset), 28.0, 28.0
+            )
+            pen = QPen(QColor(56, 189, 248, int(a * (0.7 + 0.3 * breath))), width_px)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.strokePath(path, pen)
+
+        margin_x = int(w * 0.065)
+        # Left typed title ("geometry" / "cleanup studio.") with tight editorial leading
+        typed_str = self._full_title[: self._typed_chars]
+        if typed_str:
+            painter.setFont(self._title_font)
+            painter.setPen(QColor(255, 255, 255))
+            fm = QFontMetrics(self._title_font)
+            line_step = int(fm.ascent() * 0.90)
+            parts = typed_str.split("\n", 1)
+            center_y = int(h * 0.5)
+            y1 = center_y - (line_step // 2) + (fm.ascent() // 3)
+            painter.drawText(margin_x, y1, parts[0])
+            if len(parts) > 1 and parts[1]:
+                painter.drawText(margin_x, y1 + line_step, parts[1])
+
+        # Right fading welcome text ("welcome")
+        if self._welcome_alpha > 0.005:
+            painter.setFont(self._welcome_font)
+            painter.setPen(QColor(255, 255, 255, int(255 * self._welcome_alpha)))
+            right_rect = self.rect().adjusted(int(w * 0.5), 0, -margin_x, 0)
+            painter.drawText(
+                right_rect,
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                self._welcome_text,
+            )
+
+        painter.end()
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self._edge_timer.start()
+        self._type_timer.start()
+
+    def _fade_out(self) -> None:
+        anim_out = QPropertyAnimation(self, b"overlayAlpha", self)
+        anim_out.setDuration(700)
+        anim_out.setStartValue(1.0)
+        anim_out.setEndValue(0.0)
+        anim_out.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        anim_out.finished.connect(self._finish)
+        self._fade_out_anim = anim_out
+        anim_out.start()
+
+    def _finish(self) -> None:
+        self._type_timer.stop()
+        self._edge_timer.stop()
+        self.hide()
+        self.completed.emit()
+        self.deleteLater()
 
 
 class _LiquidGlassCanvas(QWidget):
@@ -400,6 +608,11 @@ class GeometryCleanupWindow(QMainWindow):
         self._generated_images: list[Path] = []
         self._gif_movie: QMovie | None = None
         self._plotter: Any = None
+        self._airfoil_lab: Any = None
+        self._bento_cards: list[QWidget] = []
+        self._card_anims: list[QPropertyAnimation] = []
+        self._startup_done = False
+        self._startup_overlay: _StartupOverlay | None = None
 
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(250)
@@ -416,8 +629,17 @@ class GeometryCleanupWindow(QMainWindow):
     def _build_ui(self) -> None:
         self._canvas = _LiquidGlassCanvas()
         self.setCentralWidget(self._canvas)
-        outer = QVBoxLayout(self._canvas)
-        outer.setContentsMargins(18, 16, 18, 16)
+        root_lay = QVBoxLayout(self._canvas)
+        root_lay.setContentsMargins(18, 16, 18, 16)
+
+        self._main_stack = QStackedWidget()
+        root_lay.addWidget(self._main_stack)
+
+        cleanup_page = QWidget()
+        cleanup_page.setStyleSheet("background-color: transparent;")
+        self._main_stack.addWidget(cleanup_page)
+        outer = QVBoxLayout(cleanup_page)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(14)
 
         # --- Minimalist Reference-Style Hero Header ---
@@ -458,6 +680,10 @@ class GeometryCleanupWindow(QMainWindow):
         self.btn_export_pdf.setObjectName("accentBtn")
         self.btn_export_pdf.clicked.connect(self._on_export_pdf_clicked)
         header_row.addWidget(self.btn_export_pdf)
+
+        self.btn_airfoil_lab = QPushButton("NACA Airfoil Lab ↗")
+        self.btn_airfoil_lab.clicked.connect(self._on_open_airfoil_lab)
+        header_row.addWidget(self.btn_airfoil_lab)
 
         outer.addLayout(header_row)
 
@@ -619,6 +845,7 @@ class GeometryCleanupWindow(QMainWindow):
         left_col.addStretch(1)
         left_scroll.setWidget(left_container)
         body_row.addWidget(left_scroll)
+        self._bento_cards.extend([diag_card, rep_card, sim_card])
 
         # Right Column: 3D Viewport + 2D Orientation Card, then Post-Processing Card
         right_col = QVBoxLayout()
@@ -665,6 +892,7 @@ class GeometryCleanupWindow(QMainWindow):
         top_visual_row.addWidget(orient_card, 2)
 
         right_col.addLayout(top_visual_row, 1)
+        self._bento_cards.extend([view3d_card, orient_card])
 
         # Card 5: Post-Processing Visualization & Seamless Sim Overlay
         viz2d_card, viz2d_lay = _make_card()
@@ -765,6 +993,7 @@ class GeometryCleanupWindow(QMainWindow):
         status_row.addWidget(self.progress_bar)
         footer_lay.addLayout(status_row)
         outer.addWidget(footer_card)
+        self._bento_cards.extend([viz2d_card, footer_card])
 
     def _init_3d_viewport(self, parent_layout: QVBoxLayout) -> None:
         try:
@@ -1306,10 +1535,68 @@ class GeometryCleanupWindow(QMainWindow):
         else:
             subprocess.Popen(["xdg-open", str(post_dir)])
 
+    def _on_open_airfoil_lab(self) -> None:
+        from geometry_cleanup.airfoil_gui import NacaAirfoilLabWidget
+
+        if self._airfoil_lab is None:
+            self._airfoil_lab = NacaAirfoilLabWidget(base_dir=self.base_dir, show_back_button=True)
+            self._airfoil_lab.back_requested.connect(
+                lambda: self._main_stack.setCurrentIndex(0)
+            )
+            self._main_stack.addWidget(self._airfoil_lab)
+        self._main_stack.setCurrentWidget(self._airfoil_lab)
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._startup_done:
+            return
+        self._startup_done = True
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+
+        # Prepare Bento cards at opacity 0 for staggered reveal
+        effects: list[tuple[QWidget, QGraphicsOpacityEffect]] = []
+        for card in self._bento_cards:
+            fx = QGraphicsOpacityEffect(card)
+            fx.setOpacity(0.0)
+            card.setGraphicsEffect(fx)
+            effects.append((card, fx))
+
+        overlay = _StartupOverlay(self._canvas)
+        overlay.setGeometry(self._canvas.rect())
+        overlay.raise_()
+        overlay.show()
+        self._startup_overlay = overlay
+
+        def _reveal_cards() -> None:
+            self._startup_overlay = None
+            for idx, (card, fx) in enumerate(effects):
+                def _start_one(c: QWidget = card, f: QGraphicsOpacityEffect = fx) -> None:
+                    anim = QPropertyAnimation(f, b"opacity", c)
+                    anim.setDuration(320)
+                    anim.setStartValue(0.0)
+                    anim.setEndValue(1.0)
+                    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                    anim.finished.connect(lambda w=c: w.setGraphicsEffect(None))
+                    self._card_anims.append(anim)
+                    anim.start()
+
+                QTimer.singleShot(idx * 85, _start_one)
+
+        overlay.completed.connect(_reveal_cards)
+        overlay.start()
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._startup_overlay is not None:
+            self._startup_overlay.setGeometry(self._canvas.rect())
+
     def closeEvent(self, event: Any) -> None:  # noqa: N802
         self._elapsed_timer.stop()
         if self._gif_movie is not None:
             self._gif_movie.stop()
+        if self._airfoil_lab is not None:
+            self._airfoil_lab.stop_media()
         if self._plotter is not None:
             self._plotter.close()
         super().closeEvent(event)

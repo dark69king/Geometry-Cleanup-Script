@@ -24,7 +24,11 @@ Code-based 3D model correction, watertight surface repair, and CFD/FEA character
   - 2D Compressible Euler finite-volume solver (Rusanov flux + 2nd-order MUSCL TVD limiter, $\gamma = 1.4$) for $Ma > 1$
   - Captures body-specific **bow shocks**, **Prandtl–Meyer expansion fans**, and **tail shocks** as **Numerical Schlieren (`|∇ρ|`)** or **Mach** PNG + timelapse GIF
 - **Liquid-Glass Bento Desktop GUI (`gui`) & Rich TUI (`tui` / `interactive`)**:
-  - Standalone **PySide6 + PyVistaQt** Bento Grid Liquid-Glass desktop window with flowing atmospheric gradients, embedded 3D viewport, live 2D orientation preview, mini incompatibility alerts, background worker threads, and 1-click **PDF Engineering Report** export (`post_processing/<stem>_cfd_report.pdf`).
+  - Standalone **PySide6 + PyVistaQt** Liquid-Glass Bento desktop window with editorial typing startup animation, flowing cursor-reactive gradients, embedded 3D viewport, live 2D orientation preview (`front`/`side`/`top` + `--rotate`), mini incompatibility alerts, background worker threads, and 1-click **PDF Engineering Report** export (`post_processing/<stem>_cfd_report.pdf`).
+- **NACA Airfoil Lab (GUI Mode)**:
+  - Integrated single-window mode (`Geometry Cleanup ⇄ NACA Airfoil Lab`) for analyzing **NACA 4/5-digit** and **UIUC Airfoil Database** profiles with **AirfoilTools** public polar & application data.
+  - **Live Fluent-Style Convergence Monitors**: Real-time log-scale Residual and $C_l / C_d$ convergence graphs verified against public subsonic polars and supersonic Ackeret theory, with high-resolution (`720×280`) smooth-contour force integration and full-simulation timelapse GIFs.
+  - **ANSYS Coordinate Export**: Exports properly formatted **DesignModeler** 5-column `.txt` (`PointID=0` closed loop), **SpaceClaim** `.txt` (`3d=true`), and `.csv` coordinate files, plus a detailed real-world **Applications & Uses** report.
 
 ### Simulation Previews
 
@@ -38,6 +42,11 @@ Code-based 3D model correction, watertight surface repair, and CFD/FEA character
 | Supersonic Mach 2.0 Schlieren Timelapse | Subsonic LBM Vorticity Timelapse |
 | :---: | :---: |
 | ![2D Supersonic Mach 2.0 Schlieren Timelapse](docs/assets/bat_side_mach2.0_shock_timelapse.gif) | ![2D LBM Side-View Flow Timelapse](docs/assets/bat_side_lbm_timelapse.gif) |
+
+#### NACA Airfoil Lab (NACA 2412 • α = 4° • Mach 2.0 Supersonic)
+| Shock-Wave Snapshot | Full Simulation Timelapse |
+| :---: | :---: |
+| ![NACA 2412 Mach 2.0 Shock](docs/assets/naca2412_supersonic_aoa4.png) | ![NACA 2412 Mach 2.0 Timelapse](docs/assets/naca2412_supersonic_aoa4_timelapse.gif) |
 
 ## Prerequisites
 
@@ -147,12 +156,18 @@ pytest
 │   │   ├── bat_side_lbm_preview.png
 │   │   ├── bat_side_lbm_timelapse.gif
 │   │   ├── bat_side_mach2.0_shock.png
-│   │   └── bat_side_mach2.0_shock_timelapse.gif
+│   │   ├── bat_side_mach2.0_shock_timelapse.gif
+│   │   ├── naca2412_supersonic_aoa4.png
+│   │   └── naca2412_supersonic_aoa4_timelapse.gif
 │   └── ci-workflow.yml
 ├── post_processing/
 │   └── .gitkeep
 ├── src/geometry_cleanup/
 │   ├── __init__.py
+│   ├── airfoil_db.py
+│   ├── airfoil_export.py
+│   ├── airfoil_gui.py
+│   ├── airfoil_sim.py
 │   ├── cfd.py
 │   ├── cli.py
 │   ├── diagnostics.py

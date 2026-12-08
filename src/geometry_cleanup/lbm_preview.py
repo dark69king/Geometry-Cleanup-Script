@@ -161,13 +161,13 @@ def mesh_to_upright_mask(
 def _equilibrium(
     rho: np.ndarray | float, ux: np.ndarray | float, uy: np.ndarray | float
 ) -> np.ndarray:
-    """Compute D2Q9 equilibrium distributions."""
-    u_sq = ux**2 + uy**2
-    feq = np.empty((*np.broadcast_shapes(np.shape(rho), np.shape(ux), np.shape(uy)), _NL))
-    for i, cx, cy, w in zip(_IDXS, _CXS, _CYS, _WEIGHTS, strict=True):
-        cu = cx * ux + cy * uy
-        feq[..., i] = rho * w * (1.0 + 3.0 * cu + 4.5 * (cu**2) - 1.5 * u_sq)
-    return feq
+    """Compute D2Q9 equilibrium distributions using vectorized broadcasting."""
+    rho_arr = np.asarray(rho, dtype=np.float64)[..., None]
+    ux_arr = np.asarray(ux, dtype=np.float64)[..., None]
+    uy_arr = np.asarray(uy, dtype=np.float64)[..., None]
+    cu = ux_arr * _CXS + uy_arr * _CYS
+    u_sq = ux_arr**2 + uy_arr**2
+    return rho_arr * _WEIGHTS * (1.0 + 3.0 * cu + 4.5 * (cu**2) - 1.5 * u_sq)
 
 
 def _compute_vorticity(ux: np.ndarray, uy: np.ndarray, obstacle_mask: np.ndarray) -> np.ndarray:
@@ -206,11 +206,14 @@ def run_lbm_2d(
     ux = np.zeros((ny, nx), dtype=np.float64)
     uy = np.zeros((ny, nx), dtype=np.float64)
 
+    omega = 1.0 / cfg.tau
     for step in range(1, cfg.timesteps + 1):
         # Streaming
         for i, cx, cy in zip(_IDXS, _CXS, _CYS, strict=True):
-            f[:, :, i] = np.roll(f[:, :, i], int(cx), axis=1)
-            f[:, :, i] = np.roll(f[:, :, i], int(cy), axis=0)
+            if cx != 0:
+                f[:, :, i] = np.roll(f[:, :, i], int(cx), axis=1)
+            if cy != 0:
+                f[:, :, i] = np.roll(f[:, :, i], int(cy), axis=0)
 
         # Open wind-tunnel boundary conditions (inlet at x=0, zero-gradient outlet at x=-1)
         f[:, 0, :] = inlet_feq
@@ -219,10 +222,10 @@ def run_lbm_2d(
         # Bounce-back on obstacle
         bndry_f = f[obstacle_mask, :][:, _BOUNCE_IDX]
 
-        # Macroscopic variables
+        # Macroscopic variables (BLAS dot product avoids temporary 3D array allocations)
         rho = np.maximum(np.sum(f, axis=2), 1e-6)
-        ux = np.sum(f * _CXS, axis=2) / rho
-        uy = np.sum(f * _CYS, axis=2) / rho
+        ux = (f @ _CXS) / rho
+        uy = (f @ _CYS) / rho
 
         # Clamp extreme local speeds at sharp voxel corners to keep BGK stable
         speed_sq = ux**2 + uy**2
@@ -235,7 +238,7 @@ def run_lbm_2d(
 
         # BGK Collision
         feq = _equilibrium(rho, ux, uy)
-        f += -(1.0 / cfg.tau) * (f - feq)
+        f += -omega * (f - feq)
         f[obstacle_mask, :] = bndry_f
 
         if capture_interval > 0 and (

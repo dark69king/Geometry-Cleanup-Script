@@ -9,6 +9,7 @@ import numpy as np
 import trimesh
 
 from geometry_cleanup import (
+    AirfoilSimConfig,
     CleanupConfig,
     GeometryCleanupTUI,
     LBMConfig,
@@ -18,9 +19,15 @@ from geometry_cleanup import (
     cleanup_mesh,
     compute_frontal_area,
     detect_unit,
+    export_airfoil_csv,
+    export_ansys_designmodeler,
+    export_ansys_spaceclaim,
     generate_pdf_report,
     inspect_mesh,
+    load_airfoil,
     mesh_to_upright_mask,
+    run_airfoil_simulation,
+    save_airfoil_flow_image,
     save_lbm_preview,
     save_supersonic_preview,
 )
@@ -357,6 +364,65 @@ def test_top_view_and_rotation_mask() -> None:
     assert mask_top.shape == (80, 160)
     assert mask_top.any() and mask_rot.any()
     assert not np.array_equal(mask_top, mask_rot)
+
+
+def test_naca_airfoil_db_export_sim_and_gui(tmp_path: Path, monkeypatch) -> None:
+    foil = load_airfoil("2412", cache_dir=tmp_path, fetch_web=False)
+    assert foil.name == "NACA 2412"
+    assert 11.0 <= foil.max_thickness_pct <= 13.0
+    assert np.allclose(foil.coords[0], foil.coords[-1])
+
+    dm_txt = export_ansys_designmodeler(foil.coords, tmp_path / "naca2412_dm.txt", chord=1.5)
+    sc_txt = export_ansys_spaceclaim(foil.coords, tmp_path / "naca2412_sc.txt", chord=1.5)
+    csv_f = export_airfoil_csv(foil.coords, tmp_path / "naca2412.csv", chord=1.5)
+    dm_lines = dm_txt.read_text(encoding="ascii").strip().splitlines()
+    assert dm_lines[-1].startswith("1\t0\t")
+    assert sc_txt.read_text(encoding="ascii").startswith("3d=true\npolyline=false\nfit=false")
+    assert csv_f.read_text(encoding="utf-8").startswith("x,y,z")
+
+    seen_steps: list[int] = []
+    sim_res = run_airfoil_simulation(
+        foil,
+        config=AirfoilSimConfig(
+            regime="supersonic",
+            nx=180,
+            ny=80,
+            chord_cells=60,
+            aoa_deg=4.0,
+            mach=2.0,
+            timesteps=60,
+            monitor_interval=20,
+            save_gif=True,
+            gif_frame_interval=20,
+        ),
+        on_progress=lambda step, _cl, _cd, _r: seen_steps.append(step),
+    )
+    assert len(seen_steps) >= 3
+    assert len(sim_res.cl_history) == len(seen_steps)
+    assert sim_res.cl_ref is not None and sim_res.cl_ref > 0.0
+
+    out_png = tmp_path / "airfoil_test.png"
+    save_airfoil_flow_image(foil, sim_res, out_png)
+    assert out_png.exists()
+    assert sim_res.output_gif is not None and sim_res.output_gif.exists()
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from geometry_cleanup.gui import GeometryCleanupWindow
+
+    app = QApplication.instance() or QApplication([])
+    main_win = GeometryCleanupWindow(base_dir=tmp_path)
+    main_win._on_open_airfoil_lab()
+    assert main_win._main_stack.currentIndex() == 1
+    assert main_win._airfoil_lab is not None
+    main_win._airfoil_lab._on_airfoil_loaded(foil)
+    assert "NACA 2412" in main_win._airfoil_lab.badge_airfoil.text()
+    main_win._airfoil_lab.back_requested.emit()
+    assert main_win._main_stack.currentIndex() == 0
+    main_win.close()
+    app.processEvents()
+
 
 
 

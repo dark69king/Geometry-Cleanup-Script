@@ -47,3 +47,16 @@ A comprehensive reference of all capabilities, solver updates, and UI enhancemen
   - Exports `post_processing/<stem>_cfd_report.pdf` containing diagnostics, CFD metrics, commercial solver compatibility table, and current-session simulation screenshots.
 - **Interactive Rich TUI (`geometry-cleanup interactive`)**:
   - Terminal workflow for importing, inspecting, batch cleaning, 3D previewing, and running 2D LBM / Supersonic simulations.
+
+---
+
+## NACA Airfoil Lab (`NEWUI_Airfoil-V1`)
+
+- **Single-Window Mode (`Geometry Cleanup ⇄ NACA Airfoil Lab`)**: Integrated directly into the main `QStackedWidget` window so users can switch between 3D Geometry Cleanup and Airfoil Analysis with 1 click and zero extra windows.
+- **Public Database & Applications (`airfoil_db.py`)**: Exact analytical NACA 4/5-digit generator, live UIUC `.dat` fetcher + local cache, and AirfoilTools polar & engineering application/uses metadata.
+- **High-Resolution Airfoil Solver & Live Monitors (`airfoil_sim.py`, `airfoil_gui.py`)**:
+  - Dedicated `720×280` (`chord=260`) airfoil grid with smooth contour pressure integration (`scipy.ndimage.map_coordinates`) for accurate $C_l$ and $C_d$.
+  - Live ANSYS-Fluent-style converging Residual (log10) and $C_l / C_d$ monitors verified against public subsonic polars and supersonic Ackeret theory.
+  - Full-simulation timelapse GIF generation matching the configured GIF interval.
+- **ANSYS Coordinate Exporters (`airfoil_export.py`)**: Exports DesignModeler 5-column `.txt` (`PointID=0` closed loop), SpaceClaim `.txt` (`3d=true`, `polyline=false`, `fit=false`), and standard `.csv`.
+- **Editorial Startup & Performance**: Vectorized D2Q9 equilibrium and BLAS dot-product macroscopic velocity updates, plus an editorial typing-in startup animation (`Arial Black` + `Gotham Light`) with a curved perimeter glow and staggered Bento reveal.
