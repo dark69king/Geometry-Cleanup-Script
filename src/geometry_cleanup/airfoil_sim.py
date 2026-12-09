@@ -17,7 +17,6 @@ from geometry_cleanup.lbm_preview import (
     _equilibrium,
 )
 from geometry_cleanup.supersonic_preview import (
-    _compute_schlieren,
     _cons_to_prim,
     _minmod,
     _prim_to_cons,
@@ -331,30 +330,70 @@ def _run_airfoil_subsonic(
 
 def _build_ghost_reflection_data(
     mask: np.ndarray,
+    poly_px: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Precompute smooth outward normals and fluid image coordinates for ghost-cell slip BCs."""
     from scipy.ndimage import distance_transform_edt, gaussian_filter
 
-    # Signed distance: positive in fluid, negative inside solid
-    dist_out = distance_transform_edt(~mask)
-    dist_in = distance_transform_edt(mask)
-    signed_dist = dist_out - dist_in
-    # Smooth slightly to remove pixel-staircase normal kinks
-    smooth_phi = gaussian_filter(signed_dist, sigma=1.2)
+    if poly_px is not None and len(poly_px) >= 4:
+        # Compute exact sub-pixel distance to the analytical airfoil segments
+        ny, nx = mask.shape
+        gx_grid, gy_grid = np.meshgrid(
+            np.arange(nx, dtype=np.float64), np.arange(ny, dtype=np.float64)
+        )
+        px = gx_grid[..., None]  # (ny, nx, 1)
+        py = gy_grid[..., None]
+        p0 = poly_px[:-1]  # (M, 2)
+        p1 = poly_px[1:]
+        vx = p1[:, 0] - p0[:, 0]
+        vy = p1[:, 1] - p0[:, 1]
+        len_sq = np.maximum(vx**2 + vy**2, 1e-12)
+        t = np.clip(((px - p0[:, 0]) * vx + (py - p0[:, 1]) * vy) / len_sq, 0.0, 1.0)
+        proj_x = p0[:, 0] + t * vx
+        proj_y = p0[:, 1] + t * vy
+        dist_sq = (px - proj_x) ** 2 + (py - proj_y) ** 2
+        min_idx = np.argmin(dist_sq, axis=2)
+        iy, ix = np.ogrid[:ny, :nx]
+        dx_min = gx_grid - proj_x[iy, ix, min_idx]
+        dy_min = gy_grid - proj_y[iy, ix, min_idx]
+        dist_exact = np.sqrt(dx_min**2 + dy_min**2)
+        signed_dist = np.where(mask, -dist_exact, dist_exact)
+        smooth_phi = gaussian_filter(signed_dist, sigma=0.8)
+    else:
+        dist_out = distance_transform_edt(~mask)
+        dist_in = distance_transform_edt(mask)
+        signed_dist = dist_out - dist_in
+        smooth_phi = gaussian_filter(signed_dist, sigma=1.2)
+
     gy, gx = np.gradient(smooth_phi)
     norm = np.maximum(np.hypot(gx, gy), 1e-9)
     nx_field = gx / norm
     ny_field = gy / norm
 
-    ghost_band = mask & (dist_in <= 2.6)
+    ghost_band = mask & (signed_dist >= -2.6)
     g_y, g_x = np.where(ghost_band)
-    d_vals = dist_in[g_y, g_x] + 0.65
+    d_vals = np.maximum(-signed_dist[g_y, g_x], 0.0) + 0.65
     n_x = nx_field[g_y, g_x]
     n_y = ny_field[g_y, g_x]
-    # Image point mirrored into the fluid along smooth outward normal
     img_x = np.clip(g_x + 1.6 * d_vals * n_x, 0.0, mask.shape[1] - 1.0)
     img_y = np.clip(g_y + 1.6 * d_vals * n_y, 0.0, mask.shape[0] - 1.0)
     return g_y, g_x, img_y, img_x, n_x, n_y
+
+
+def _compute_smooth_schlieren(rho: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Compute Schlieren |grad(rho)| without stairstep artifacts by extrapolating fluid density."""
+    from scipy.ndimage import distance_transform_edt
+
+    if np.any(mask) and np.any(~mask):
+        _, indices = distance_transform_edt(mask, return_indices=True)
+        rho_extrap = rho[indices[0], indices[1]]
+    else:
+        rho_extrap = rho.copy()
+
+    drho_dy, drho_dx = np.gradient(rho_extrap)
+    grad_mag = np.sqrt(drho_dx**2 + drho_dy**2)
+    grad_mag[mask] = np.nan
+    return grad_mag
 
 
 def _apply_smooth_ghost_bc(
@@ -415,7 +454,7 @@ def _run_airfoil_supersonic(
     )
     u = np.empty((ny, nx, 4), dtype=np.float64)
     u[:, :, :] = u_inf
-    ghost_data = _build_ghost_reflection_data(mask)
+    ghost_data = _build_ghost_reflection_data(mask, poly_px=poly_px)
     _apply_smooth_ghost_bc(u, mask, ghost_data, gamma, rho_inf, p_inf)
 
     prev_rho = np.full((ny, nx), rho_inf, dtype=np.float64)
@@ -473,10 +512,10 @@ def _run_airfoil_supersonic(
                     on_progress(step, cl, cd, residual)
 
             if need_gif:
-                res.frames_2d.append((step, _compute_schlieren(rho_s, mask)))
+                res.frames_2d.append((step, _compute_smooth_schlieren(rho_s, mask)))
 
     rho, _, _, p = _cons_to_prim(u, gamma)
-    schlieren = _compute_schlieren(rho, mask)
+    schlieren = _compute_smooth_schlieren(rho, mask)
     p[mask] = np.nan
     res.field_2d = schlieren
     res.pressure_2d = p
